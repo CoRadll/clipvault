@@ -24,8 +24,11 @@ endif()
 add_executable(clipvault
 	src/main.cpp
 	src/platform/win32/mainWindow.cpp
-	src/platform/win32/clipboardReader.cpp)
-target_link_libraries(clipvault PRIVATE clipvault_core)
+	src/platform/win32/clipboardReader.cpp
+	src/platform/win32/clipboardWriter.cpp
+	src/platform/win32/trayIcon.cpp)
+# shell32 提供 Shell_NotifyIconW（托盘图标）；advapi32 提供令牌/完整性级别查询
+target_link_libraries(clipvault PRIVATE clipvault_core shell32 advapi32)
 if (WIN32)
 	# NOMINMAX 关掉 windows.h 里的 min / max 宏。
 	# 不关的话 std::min(a, b) 会被宏改写成 std::((a) < (b) ? (a) : (b))，编译直接报错。

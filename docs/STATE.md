@@ -4,7 +4,7 @@
 
 ## 项目
 
-Windows 剪贴板历史管理器。常驻后台记录剪贴板文本，热键唤起浮层，输入过滤，回车粘回。
+Windows 剪贴板历史管理器。常驻后台记录剪贴板文本，热键唤起浮层，输入过滤，点击粘回。
 
 - 仓库：https://github.com/CoRadll/clipvault
 - 本地路径：`apps/clipvault/`（在 personal-project 工作区内）
@@ -48,6 +48,15 @@ build.bat clean     清空 build 目录重新构建
 
 CI：每次 push 到 main 会在 `windows-latest` 上构建并跑测试。
 
+## 里程碑
+
+- **M0 工程基线** ✅ 能编译、能测试、CI 能跑
+- **M1 能日常使用** ✅ 复制 → 热键唤出 → 列表看到 → 点一条写回 → 托盘常驻
+- **M2 好用**（进行中）—— 滚动、时间小字、关键词过滤、收藏
+- **M3 给别人用** —— 数据库路径、配置持久化、文档、发布
+
+M1 已经能日常用了。M2/M3 是方向，不占当前排期。
+
 ## 模块状态
 
 | 模块 | 位置 | 状态 |
@@ -61,31 +70,32 @@ CI：每次 push 到 main 会在 `windows-latest` 上构建并跑测试。
 | CI | `.github/workflows/ci.yml` | 构建 + 跑测试 |
 | 收藏库 FavoriteStore | core | 未开始 |
 | UI 列表显示 | platform/win32 | 完成：卡片列表、空状态、悬停/按下反馈、双缓冲 |
-| 全局热键 | platform/win32 | 未开始 |
-| 托盘图标 | platform/win32 | 未开始 |
+| 全局热键 | platform/win32 | 完成：Ctrl+Alt+V 唤出，ESC / 失焦收起 |
+| 托盘图标 | platform/win32 | 完成：右键退出；挂不上时降级为窗口常显 |
+| 单实例 | platform/win32 | 完成：命名互斥体，第二个实例只唤起已有窗口 |
 
 ## 下一步
 
-**点击写回剪贴板。** 悬停/按下反馈和鼠标捕获都已就位（`SetCapture` / `ReleaseCapture` 在按下、松开里配对），只差松开时把那条内容写回剪贴板。
+**M2 第一步：滚动。** 窗口只能放 6 条，`kClipLimit` 是 100，其余完全看不到。
 
-有个必须先解决的问题：`g_rows` 里存的是**截断过的预览宽字符**，不能拿来写回剪贴板。要拿原文，`ClipStore` 得补一个「按 id 取一条」的接口（现在只有 `recent()`），并且写回时把 `last_used_at` 更新成当前时间，让这条沉到最上面。
+两个方向：加鼠标滚轮（`WM_MOUSEWHEEL`）+ 自绘滚动条；或者先把窗口调高 / 条目压缩，让一次能看更多。还没定。
 
-**滚动**：窗口只能放 6 条，超出的看不到。
-
-**时间小字**：条目角落的浅灰 10 px 字（`刚刚` / `3分钟前`），方案已定、未实现。
-
-再往后：关键词过滤、全局热键、托盘图标。
+之后：条目时间小字（角落浅灰 10px，`刚刚` / `3分钟前`）、关键词过滤（需要先有输入框）、收藏。
 
 ## 工作约定
 
 - 每次会话结束后更新本文件的「模块状态」和「下一步」
 - 出现新的架构决定时，在 `DECISIONS.md` 对应分类末尾追加一条
+- **收尾时一并给出推荐的 commit message**。提交由用户手动执行，agent 只负责给建议、不代提交
 
 ## 未决问题
 
 - **数据库路径**：已定使用相对路径 `clips.db`（落在工作目录）。正式分发前要改成 exe 同目录（用 `GetModuleFileNameW`）或 `LOCALAPPDATA`
 - **收藏的跨 Store 事务**：收藏动作要同时"插入 favorites + 标记 clips"，两个 Store 独立连接时无法原子。方案未定
 - **窗口总在最前**（`WS_EX_TOPMOST`）会挡住其他窗口，调试时不方便
+- **预览截断长度**：`kPreviewBytes` 是 300，对中文约 100 字，远超两行能显示的量，多出的部分截进来又被 `DrawTextW` 裁掉
+- **托盘图标还是系统默认**：现在用 `IDI_APPLICATION` 占位，要换成自己的 `.ico`
+- **`SetForegroundWindow` 可能被前台锁拒绝**：实测目前可用，但没有处理失败的情况
 
 ## 踩过的坑
 
@@ -100,3 +110,6 @@ CI：每次 push 到 main 会在 `windows-latest` 上构建并跑测试。
 9. 点击条目时卡片「闪一下」→ 单缓冲直接往窗口 DC 上画，顺序是「整片铺底色 → 再画卡片」，两步之间卡片处于消失状态。处理：`WM_PAINT` 里建内存 DC + 兼容位图，全部画完再 `BitBlt` 一次性贴屏。注意 `DeleteObject(位图)` 之前必须先 `SelectObject` 换回原位图
 10. 鼠标拖出窗口再松开，按下态会一直挂着 → 没有捕获时窗口收不到 `WM_LBUTTONUP`。想用 `WM_MOUSEMOVE` 里查 `MK_LBUTTON` 打补丁没用，因为鼠标在窗口外时根本收不到移动消息。正确做法是按下时 `SetCapture`、松开时 `ReleaseCapture`，`WM_DESTROY` 里再兜底释放一次
 11. 拖动窗口时列表高亮乱跳 → 按住顶部拖窗口是系统自己的移动循环，但期间**照样往窗口送 `WM_MOUSEMOVE`**；窗口跟着鼠标跑，鼠标相对窗口的位置一直在变，换算出来的条目也跟着变。处理：`WM_MOUSEMOVE` 开头加 `if (wParam & MK_LBUTTON) return 0;`，按住时不更新悬停。代价是松手后要再移动一次鼠标，高亮才跟上来
+12. 托盘静默失败，`Shell_NotifyIcon(NIM_ADD)` 返回 0 → 用 `icacls <exe>` 看到 `Mandatory Label\Low Mandatory Level`。exe 被打上 Low 完整性标签后，进程也被降级成 Low，UIPI 不允许低完整性进程向 Medium 的任务栏发消息。根因是祖先目录带这个标签并 `(OI)(CI)` 继承下来。修法：`icacls <目录> /setintegritylevel (OI)(CI)Medium /T`，**需要管理员权限**（普通令牌只有 `SeChangeNotifyPrivilege`，没有 `SeRelabelPrivilege`）
+13. 双击后什么都没出现，事件日志里是 `ucrtbased.dll` + 异常 `0x80000003` → 两个实例同时写同一个 `clips.db`，其中一方拿到 `SQLITE_BUSY`，`insert()` 抛的异常在 `WM_CLIPBOARDUPDATE` 里没接住，穿过消息循环直接 `abort()`（Debug CRT 下表现为断点）。修法：命名互斥体限制单实例 + 剪贴板通知的处理链套 try/catch
+14. Windows 11 上托盘 `NIM_ADD` 成功但图标不显示 → 需要在 `NIM_ADD` 之后补 `NIM_SETVERSION`（值 `NOTIFYICON_VERSION_4`）。声明版本后右键消息从 `WM_RBUTTONUP` 变成 `WM_CONTEXTMENU`，两个都要处理
