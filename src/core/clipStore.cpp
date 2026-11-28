@@ -150,4 +150,37 @@ namespace clipvault::core
 			throw std::runtime_error(std::string("recent failed: ") + sqlite3_errmsg(db_));
 		return records;
 	}
+
+	std::string ClipStore::contentById(std::int64_t id)
+	{
+		std::string content = "";
+		const char* kSelectSql = "SELECT content FROM clips WHERE id = ?1";
+		sqlite3_stmt* stmt = nullptr;
+		if (sqlite3_prepare_v2(db_, kSelectSql, -1, &stmt, nullptr) != SQLITE_OK)
+		{
+			sqlite3_finalize(stmt);
+			throw std::runtime_error(std::string("contentById: prepare failed: ") + sqlite3_errmsg(db_));
+		}
+		sqlite3_bind_int64(stmt, 1, id);
+		const int rc = sqlite3_step(stmt);
+
+		if(rc == SQLITE_ROW)
+		{
+			const auto* raw = sqlite3_column_text(stmt, 0);
+			if (raw != nullptr)
+    			content = reinterpret_cast<const char*>(raw);
+			else
+				content = "";
+		}
+		else if(rc == SQLITE_DONE)
+			content = "";
+		else
+		{
+			sqlite3_finalize(stmt);
+			throw std::runtime_error(std::string("contentById: step failed: ") + sqlite3_errmsg(db_));
+		}
+
+		sqlite3_finalize(stmt);
+		return content;
+	}
 }

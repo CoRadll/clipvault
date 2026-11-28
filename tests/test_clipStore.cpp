@@ -136,3 +136,66 @@ TEST_CASE("中文内容的字节数按 UTF-8 计算")
 	REQUIRE(records[0].content == "你好");
 	REQUIRE(records[0].byteSize == 6);
 }
+
+TEST_CASE("contentById 按 id 取回原文")
+{
+	clipvault::core::ClipStore store(kMemoryDb);
+	store.insert("hello world");
+
+	const auto records = store.recent(10);
+	REQUIRE(records.size() == 1);
+
+	REQUIRE(store.contentById(records[0].id) == "hello world");
+}
+
+TEST_CASE("contentById 在多条记录中精确命中")
+{
+	clipvault::core::ClipStore store(kMemoryDb);
+	store.insert("alpha");
+	tick();
+	store.insert("beta");
+	tick();
+	store.insert("gamma");
+
+	// recent 是倒序：gamma, beta, alpha
+	const auto records = store.recent(10);
+	REQUIRE(records.size() == 3);
+
+	REQUIRE(store.contentById(records[0].id) == "gamma");
+	REQUIRE(store.contentById(records[1].id) == "beta");
+	REQUIRE(store.contentById(records[2].id) == "alpha");
+}
+
+TEST_CASE("contentById 查不存在的 id 返回空串")
+{
+	clipvault::core::ClipStore store(kMemoryDb);
+	store.insert("hello world");
+
+	// id 是自增的，真实记录一定不会是这个数
+	REQUIRE(store.contentById(999).empty());
+}
+
+TEST_CASE("contentById 查空库返回空串")
+{
+	clipvault::core::ClipStore store(kMemoryDb);
+	REQUIRE(store.contentById(1).empty());
+}
+
+TEST_CASE("contentById 返回的是完整原文，不是截断过的预览")
+{
+	clipvault::core::ClipStore store(kMemoryDb);
+
+	// 用 \n 而不是 \r\n，normalize 不会改写它。
+	// 长度用循环撑到 300 字节以上，确认拿的是库里的原文而不是预览
+	std::string original = "第一行\n第二行\n第三行，";
+	for (int i = 0; i < 40; ++i)
+		original += "这一段用来把长度撑过预览上限。";
+
+	REQUIRE(original.size() > 300);   // 先确认前提成立，否则这条用例没有意义
+
+	store.insert(original);
+
+	const auto records = store.recent(10);
+	REQUIRE(records.size() == 1);
+	REQUIRE(store.contentById(records[0].id) == original);
+}

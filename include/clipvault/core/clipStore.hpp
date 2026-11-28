@@ -25,5 +25,6 @@ namespace clipvault::core
         void insert(const std::string& text);
         void trimTo(std::size_t limit);
         std::vector<ClipRecord> recent(std::size_t limit);
+        std::string contentById(std::int64_t id);
     };
 }

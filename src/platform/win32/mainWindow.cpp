@@ -1,12 +1,16 @@
 #include "clipvault/platform/win32/mainWindow.hpp"
 #include "clipvault/platform/win32/clipboardReader.hpp"
+#include "clipvault/platform/win32/clipboardWriter.hpp"   // writeClipboardText：点击写回
+#include "clipvault/platform/win32/trayIcon.hpp"         // 托盘图标 + kTrayMessage
 #include "clipvault/core/clipStore.hpp"
 #include "clipvault/core/textPreview.hpp"   // preparePreview：显示前的去首部空白 + 截断
 
 #include <algorithm>
+#include <cstdint>
 #include <cstdio>
 #include <exception>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <windows.h>
@@ -20,7 +24,8 @@ namespace clipvault::platform::win32
 {
 	namespace
 	{
-		constexpr wchar_t kClassName[] = L"ClipVaultMainWindow";
+		// 类名定义在头文件里（单实例检查也要用它找窗口），这里只是取个短名字
+		constexpr const wchar_t* kClassName = kWindowClassName;
 		constexpr int kWindowWidth = 256;
 		constexpr int kWindowHeight = 320;
 
@@ -74,15 +79,30 @@ namespace clipvault::platform::win32
 		// 没有悬停时的下标
 		constexpr std::size_t kNoHover = static_cast<std::size_t>(-1);
 
+		// 托盘右键菜单里各项的命令号。
+		// 配合 TPM_RETURNCMD 使用：TrackPopupMenu 直接把命令号当作返回值给我们，
+		// 不走 WM_COMMAND，所以这里只要在窗口内唯一就行
+		constexpr UINT kMenuExit = 1;
+
 		// 每条记录最多保留的字节数，传给 core::preparePreview 由它截断。
 		// 单条内容允许到 2 MB，原样留着的话每次重绘都要扫一遍全串，
 		// 拖动窗口会明显掉帧；而两行的宽度最多也就几十个汉字，300 字节够用。
 		// 截多少属于显示策略，所以常量留在窗口层，core 只收参数。
 		constexpr std::size_t kPreviewBytes = 300;
 
-		// 列表内容。只存处理好的宽字符，
-		// 于是 WM_PAINT 里剩下的唯一一件事就是把它们画出来。
-		std::vector<std::wstring> g_rows;
+		// 列表里的一条。两样东西必须一起存：
+		//   id   —— 点击时要靠它回数据库取原文
+		//   text —— 已经处理好的预览宽字符，直接拿去画
+		// 只有预览是不够的：预览被截断过，不能拿它写回剪贴板。
+		// 但每次绘制都查库也不划算，所以 id 留着，真要用原件时才回查。
+		struct ClipRow
+		{
+			std::int64_t id = 0;
+			std::wstring  text;
+		};
+
+		// 列表内容，顺序就是显示顺序（最近的在前）。
+		std::vector<ClipRow> g_rows;
 
 		// 鼠标当前悬停在第几条，kNoHover 表示没有。
 		// 纯视觉状态，不参与任何逻辑 —— 点击是直接执行的，不需要"选中"这层
@@ -94,6 +114,17 @@ namespace clipvault::platform::win32
 		// 是否已向系统登记"鼠标离开"通知。不登记的话收不到 WM_MOUSELEAVE，
 		// 鼠标移出窗口后高亮会一直挂着
 		bool g_mouseTracking = false;
+
+		// 唤出热键：Ctrl+Alt+V。
+		// RegisterHotKey 用 (修饰键, 虚拟键) 两个参数描述组合键
+		constexpr int  kHotkeyId = 1;
+		constexpr UINT kHotkeyMods = MOD_CONTROL | MOD_ALT;
+		constexpr UINT kHotkeyKey = 'V';
+
+		// 托盘图标是否挂成功。
+		// 这个标志决定了窗口能不能隐藏：没有托盘，用户就没有任何入口把窗口叫回来，
+		// 也没法退出进程，所以那种情况下窗口必须一直显示、ESC 直接退出
+		bool g_trayReady = false;
 
 		// 字体，以及从字体度量算出来的尺寸，创建窗口时算一次。
 		HFONT g_font = nullptr;
@@ -145,8 +176,13 @@ namespace clipvault::platform::win32
 				const auto records = store.recent(clipvault::core::kClipLimit);
 				g_rows.reserve(records.size());
 				for (const auto& record : records)
-					g_rows.push_back(toWide(
-						clipvault::core::preparePreview(record.content, kPreviewBytes)));
+				{
+					ClipRow row;
+					row.id = record.id;
+					row.text = toWide(
+						clipvault::core::preparePreview(record.content, kPreviewBytes));
+					g_rows.push_back(std::move(row));
+				}
 			}
 			catch (const std::exception& e)
 			{
@@ -161,6 +197,11 @@ namespace clipvault::platform::win32
 			{
 			case WM_DESTROY:
 				RemoveClipboardFormatListener(hwnd);
+				// 注销热键。不注销的话这个组合键会被一个已经不存在的窗口占着，
+				// 直到进程完全退出
+				UnregisterHotKey(hwnd, kHotkeyId);
+				// 先把托盘图标摘掉，否则进程退出后任务栏会留一个点不动的残影
+				removeTrayIcon(hwnd);
 				// 兜底：万一是在按住鼠标的状态下窗口被关掉，
 				// 这里把捕获解掉，否则这份捕获会一直留着，别的窗口收不到鼠标
 				ReleaseCapture();
@@ -175,10 +216,93 @@ namespace clipvault::platform::win32
 				PostQuitMessage(0);
 				return 0;
 
+			case kTrayMessage:
+			{
+				// 托盘图标的回调。lParam 的低字是鼠标动作
+				switch (LOWORD(lParam))
+				{
+				// 左键单击：第 3 版协议发 WM_LBUTTONUP，第 4 版发 NIN_SELECT。
+				// 两个都认，免得因为协议版本不同丢事件
+				case WM_LBUTTONUP:
+				case NIN_SELECT:
+				case WM_LBUTTONDBLCLK:
+					// 点图标 = 把窗口叫出来并放到最前
+					ShowWindow(hwnd, SW_SHOW);
+					SetForegroundWindow(hwnd);
+					return 0;
+
+				// 右键：第 3 版发 WM_RBUTTONUP，第 4 版发 WM_CONTEXTMENU
+				case WM_RBUTTONUP:
+				case WM_CONTEXTMENU:
+				{
+					// 弹菜单之前必须先把窗口设成前台窗口。
+					// 这是托盘菜单的老坑：不设的话，点菜单外面菜单不会消失，
+					// 得随便点一下别处才收起来
+					SetForegroundWindow(hwnd);
+
+					HMENU menu = CreatePopupMenu();
+					if (menu == nullptr)
+						return 0;
+					AppendMenuW(menu, MF_STRING, kMenuExit, L"退出");
+
+					POINT cursor{};
+					GetCursorPos(&cursor);
+
+					// TPM_RETURNCMD：把用户选的项直接当返回值给我们，不发 WM_COMMAND。
+					// 返回 0 表示用户点了菜单外面，等于取消
+					const UINT chosen = static_cast<UINT>(TrackPopupMenu(menu,
+						TPM_RETURNCMD | TPM_RIGHTBUTTON,
+						cursor.x, cursor.y, 0, hwnd, nullptr));
+
+					DestroyMenu(menu);
+
+					if (chosen == kMenuExit)
+						DestroyWindow(hwnd);
+					return 0;
+				}
+
+				default:
+					return 0;
+				}
+			}
+
+			case WM_HOTKEY:
+				// 热键唤出。这里的 wParam 是注册时给的 id，不是虚拟键
+				if (wParam == kHotkeyId)
+				{
+					// 隐藏期间列表可能已经变了（隐藏时照样收剪贴板通知，
+					// 但 WM_PAINT 不会触发），所以唤出前重建一次，保证看到的是最新的
+					auto* store = reinterpret_cast<clipvault::core::ClipStore*>(
+						GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+					if (store != nullptr)
+						rebuildRows(*store);
+
+					ShowWindow(hwnd, SW_SHOW);
+					// 只是 ShowWindow 的话，窗口可能出现在别的窗口下面
+					// 或者拿不到输入焦点，热键唤出的窗口必须能被直接操作
+					SetForegroundWindow(hwnd);
+					return 0;
+				}
+				break;
+
+			case WM_ACTIVATE:
+				// 失去激活就收起来，像启动器一样
+				if (LOWORD(wParam) == WA_INACTIVE && g_trayReady)
+				{
+					ShowWindow(hwnd, SW_HIDE);
+					return 0;
+				}
+				break;
+
 			case WM_KEYDOWN:
 				if (wParam == VK_ESCAPE)
 				{
-					DestroyWindow(hwnd);
+					// 有托盘：收起窗口，进程继续在后台记剪贴板。
+					// 没有托盘：隐藏之后叫不回来也没法退出，只能直接结束
+					if (g_trayReady)
+						ShowWindow(hwnd, SW_HIDE);
+					else
+						DestroyWindow(hwnd);
 					return 0;
 				}
 				break;
@@ -297,7 +421,7 @@ namespace clipvault::platform::win32
 
 					// DT_WORDBREAK 在给定高度内自动折行，超出的行直接被裁掉；
 					// DT_NOPREFIX 让 '&' 原样显示，否则会被当成加速键前缀吃掉
-					DrawTextW(hdc, g_rows[i].c_str(), -1, &row,
+					DrawTextW(hdc, g_rows[i].text.c_str(), -1, &row,
 						DT_LEFT | DT_TOP | DT_WORDBREAK | DT_NOPREFIX);
 				}
 
@@ -385,6 +509,35 @@ namespace clipvault::platform::win32
 			}
 
 			case WM_LBUTTONUP:
+			{
+				// 松开时执行写回，按 R4：按下只改视觉，动作放这里。
+				// 这样「按下后把鼠标拖走再松开」等于放弃，不会误写剪贴板
+				const bool hasTarget = g_pressedIndex != kNoHover
+					&& g_pressedIndex < g_rows.size();
+
+				if (hasTarget)
+				{
+					auto* store = reinterpret_cast<clipvault::core::ClipStore*>(
+						GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+
+					if (store != nullptr)
+					{
+						// 列表里存的是截断过的预览，写回必须回数据库拿原文
+						const std::int64_t id = g_rows[g_pressedIndex].id;
+						try
+						{
+							const std::string original = store->contentById(id);
+							if (!original.empty())
+								writeClipboardText(original);
+						}
+						catch (const std::exception& e)
+						{
+							// 消息处理函数里不能让异常跑出去
+							std::printf("[click] write back failed: %s\n", e.what());
+						}
+					}
+				}
+
 				if (g_pressedIndex != kNoHover)
 				{
 					g_pressedIndex = kNoHover;
@@ -393,6 +546,7 @@ namespace clipvault::platform::win32
 				// 和上面的 SetCapture 配对。没有捕获时调用也无害
 				ReleaseCapture();
 				return 0;
+			}
 
 			case WM_NCHITTEST:
 			{
@@ -431,12 +585,22 @@ namespace clipvault::platform::win32
 				g_lastSequence = seq;
 				if (const auto text = readClipboardText())
 				{
-					handleClipboardUpdate(*text, *store);
-					// 入库后重建缓存再请求重绘。
-					// InvalidateRect 第三参传 FALSE：背景自己画，
-					// 让系统先擦一遍的话中间会闪一下
-					rebuildRows(*store);
-					InvalidateRect(hwnd, nullptr, FALSE);
+					// 入库这一步可能抛异常（数据库被占用、磁盘满、库损坏……）。
+					// 消息处理函数里跑出去的话会穿过消息循环直接终止进程，
+					// 整个常驻程序就这么没了，所以必须就地接住
+					try
+					{
+						handleClipboardUpdate(*text, *store);
+						// 入库后重建缓存再请求重绘。
+						// InvalidateRect 第三参传 FALSE：背景自己画，
+						// 让系统先擦一遍的话中间会闪一下
+						rebuildRows(*store);
+						InvalidateRect(hwnd, nullptr, FALSE);
+					}
+					catch (const std::exception& e)
+					{
+						std::printf("[clipboard] update failed: %s\n", e.what());
+					}
 				}
 				else
 				{
@@ -547,8 +711,25 @@ namespace clipvault::platform::win32
 			}
 		}
 
-		ShowWindow(hwnd, SW_SHOW);
-		UpdateWindow(hwnd);         // 立刻触发一次 WM_PAINT，避免首帧空白
+		// ---------- 挂托盘图标 ----------
+		// 现在项目里还没有自己的 .ico，先用系统默认图标占位。
+		// 以后要换成自己的图标，把 .ico 放进项目，改这一行 LoadIconW 即可
+		HICON trayIcon = LoadIconW(nullptr, IDI_APPLICATION);
+		g_trayReady = addTrayIcon(hwnd, trayIcon, L"clipvault");
+		if (!g_trayReady)
+			std::printf("[tray] add icon failed\n");
+
+		// ---------- 注册全局热键 ----------
+		// 失败通常是这个组合键已经被别的程序占了，值得提示一句。
+		// 失败也不致命：窗口这时仍然是显示状态，靠托盘也能操作
+		if (!RegisterHotKey(hwnd, kHotkeyId, kHotkeyMods, kHotkeyKey))
+			std::printf("[hotkey] register failed\n");
+
+		// ---------- 显示窗口 ----------
+		// 有托盘才敢一开始就藏起来：用户按热键或者点托盘图标都能叫出来。
+		// 没托盘的话藏起来就彻底失联，所以那种情况保持显示
+		ShowWindow(hwnd, g_trayReady ? SW_HIDE : SW_SHOW);
+		UpdateWindow(hwnd);         // 触发一次 WM_PAINT，避免首帧空白
 
 		// ---------- 第五步：消息循环 ----------
 		MSG msg{};
