@@ -4,8 +4,10 @@
 #include "clipvault/platform/win32/trayIcon.hpp"         // 托盘图标 + kTrayMessage
 #include "clipvault/core/clipStore.hpp"
 #include "clipvault/core/textPreview.hpp"   // preparePreview：显示前的去首部空白 + 截断
+#include "clipvault/core/timeFormat.hpp"    // formatRelativeTime：条目角标的相对时间
 
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <exception>
@@ -26,7 +28,7 @@ namespace clipvault::platform::win32
 	{
 		// 类名定义在头文件里（单实例检查也要用它找窗口），这里只是取个短名字
 		constexpr const wchar_t* kClassName = kWindowClassName;
-		constexpr int kWindowWidth = 256;
+		constexpr int kWindowWidth = 280;
 		constexpr int kWindowHeight = 320;
 
 		// 外层圆角：CreateRoundRectRgn 要的是圆角椭圆的宽高（直径），16 等于半径 8
@@ -90,6 +92,30 @@ namespace clipvault::platform::win32
 		// 截多少属于显示策略，所以常量留在窗口层，core 只收参数。
 		constexpr std::size_t kPreviewBytes = 300;
 
+		// 滚轮一格滚多少像素。Windows 列表一次大约滚两三行文本，60 接近这个手感；
+		// 想更轻调到 40，想一屏翻过去调到 120
+		constexpr int kScrollStepPx = 60;
+
+		// 右侧滚动条：只表示位置和进度，不能拖（拖拽要额外一套命中测试和捕获逻辑）
+		constexpr int kScrollBarWidth = 4;
+
+		// 滑块最小高度。100 条时按比例算只有十几像素，太小就看不出在哪了
+		constexpr int kScrollBarMinThumb = 24;
+
+		// 滚动条两档颜色：轨道比淡蓝底深一点，滑块再深一档，都在同一个蓝色系里
+		constexpr COLORREF kScrollTrackColor = RGB(198, 215, 234);
+		constexpr COLORREF kScrollThumbColor = RGB(158, 181, 209);
+
+		// 条目角标的时间文字：比正文浅，存在感弱于内容本身
+		constexpr COLORREF kTimeColor = RGB(150, 158, 170);
+
+		// 条目右侧的独立信息列：放相对时间，以后收藏 / 删除按钮也放这一列。
+		// 窗口只加宽了 24，其余空间从文本区横向收窄里来
+		constexpr int kTimeSlotWidth = 56;
+		// 信息列的上边距。负值让文字再往上顶一点，贴住卡片右上角；
+		// DrawTextW 从行顶开始画，字体自带内部 leading，留 1 反而显得低
+		constexpr int kTimeAreaTop = -2;
+
 		// 列表里的一条。两样东西必须一起存：
 		//   id   —— 点击时要靠它回数据库取原文
 		//   text —— 已经处理好的预览宽字符，直接拿去画
@@ -99,6 +125,10 @@ namespace clipvault::platform::win32
 		{
 			std::int64_t id = 0;
 			std::wstring  text;
+			// 角标上的相对时间（「刚刚」「3分钟前」…）。
+			// 和 text 一样在 rebuildRows 时算好，绘制时不再取系统时间，
+			// 免得每次重绘都重新格式化一遍
+			std::wstring  timeText;
 		};
 
 		// 列表内容，顺序就是显示顺序（最近的在前）。
@@ -110,6 +140,15 @@ namespace clipvault::platform::win32
 
 		// 鼠标按住在第几条。也是纯视觉，动作（写剪贴板）还没接
 		std::size_t g_pressedIndex = kNoHover;
+
+		// 列表从内容区顶部往上卷了多少像素。0 表示最上面就是最新的一条。
+		// 用像素而不是「第几条」：滚动可以停在半条卡片上，位置是连续的，
+		// 触摸板的小幅滑动也不会被整数取整吞掉
+		int g_scrollOffsetPx = 0;
+
+		// 滚轮增量换算成像素后的零头。一格是 WHEEL_DELTA（120），触摸板常发 30/60，
+		// 不攒零头的话这些增量会反复取整成 0，轻扫就没反应
+		int g_scrollRemainderPx = 0;
 
 		// 是否已向系统登记"鼠标离开"通知。不登记的话收不到 WM_MOUSELEAVE，
 		// 鼠标移出窗口后高亮会一直挂着
@@ -132,6 +171,10 @@ namespace clipvault::platform::win32
 		int g_lineHeight = 0;       // 一行文字占的高度，含字体自带行距
 		int g_itemHeight = 0;       // 一条记录占的高度，固定两行
 
+		// 角标用的小号字体。单独建而不是复用正文，是因为字号必须小一档；
+		// 建失败时退回正文的字体，只是角标会显得偏大
+		HFONT g_timeFont = nullptr;
+
 		// UTF-8 → UTF-16。
 		// 显式传长度而不是 -1，免得函数把结尾的 '\0' 也算进去还要额外处理。
 		std::wstring toWide(const std::string& utf8)
@@ -150,22 +193,103 @@ namespace clipvault::platform::win32
 			return wide;
 		}
 
-		// 把客户区纵坐标换算成"第几条记录"；落在列表外面返回 kNoHover。
-		// 悬停和按下都要做同一件事，所以抽出来，避免两处算法不一致。
-		std::size_t hitTestRow(int y)
+		// 列表内容区的上下边界（客户区坐标）。
+		// 绘制、命中测试、滚动边界三处都要用，抽成一个函数免得三份算法漂移
+		void contentBounds(HWND hwnd, int& top, int& bottom)
 		{
-			const int contentTop = kMargin + kDragBarHeight;
+			RECT client{};
+			GetClientRect(hwnd, &client);
+			top = kMargin + kDragBarHeight;
+			bottom = client.bottom - kMargin - kContentPadding;
+		}
+
+		// 内容区能完整放下几条。只给滚动条的滑块比例用，不参与滚动边界 ——
+		// 像素滚动下边界是像素总量，跟"整几条"无关
+		std::size_t visibleRowCount(HWND hwnd)
+		{
+			int top = 0;
+			int bottom = 0;
+			contentBounds(hwnd, top, bottom);
+
+			const int available = bottom - top;
 			const int stride = g_itemHeight + kItemGap;
-			if (stride <= 0 || y < contentTop)
+			if (available <= 0 || stride <= 0)
+				return 0;
+			return static_cast<std::size_t>(available / stride);
+		}
+
+		// 最多能往下卷多少像素：内容总高减去内容区高度。
+		// 最后一条后面没有间隙，所以总高要先扣掉一个 kItemGap，否则永远滚不到底
+		int maxScrollPx(HWND hwnd)
+		{
+			if (g_rows.empty())
+				return 0;
+
+			int top = 0;
+			int bottom = 0;
+			contentBounds(hwnd, top, bottom);
+
+			const int available = bottom - top;
+			const int stride = g_itemHeight + kItemGap;
+			if (available <= 0 || stride <= 0)
+				return 0;
+
+			const int contentHeight = static_cast<int>(g_rows.size()) * stride - kItemGap;
+			const int overflow = contentHeight - available;
+			return overflow > 0 ? overflow : 0;
+		}
+
+		// 把鼠标纵坐标换算成 g_rows 里的下标；落在列表外面返回 kNoHover。
+		// 悬停和按下都要做同一件事，所以抽出来，避免两处算法不一致。
+		// 偏移是像素，所以先把坐标加回偏移量，再按条纹高度除
+		std::size_t hitTestRow(HWND hwnd, int y)
+		{
+			int top = 0;
+			int bottom = 0;
+			contentBounds(hwnd, top, bottom);
+
+			const int stride = g_itemHeight + kItemGap;
+			if (stride <= 0 || y < top || y >= bottom)
+				return kNoHover;
+
+			const int offsetY = y - top + g_scrollOffsetPx;
+			if (offsetY < 0)
 				return kNoHover;
 
 			// 卡片之间的间隙不会单独区分，落在间隙里算作上下相邻的那一条
-			const std::size_t hit = static_cast<std::size_t>((y - contentTop) / stride);
-			return hit < g_rows.size() ? hit : kNoHover;
+			const std::size_t index = static_cast<std::size_t>(offsetY / stride);
+			return index < g_rows.size() ? index : kNoHover;
 		}
 
-		// 重建列表缓存。只在两处调用：窗口起来时一次、每次剪贴板入库后一次。
-		void rebuildRows(clipvault::core::ClipStore& store)
+		// 滚动之后鼠标没动，但鼠标底下那条内容已经换了，高亮还挂在旧下标上。
+		// 按光标当前位置重算一次，保持「高亮跟着鼠标指的那条」这个语义
+		void updateHoverAtCursor(HWND hwnd)
+		{
+			POINT cursor{};
+			if (!GetCursorPos(&cursor))
+				return;
+			ScreenToClient(hwnd, &cursor);
+			g_hoverIndex = hitTestRow(hwnd, cursor.y);
+		}
+
+		// 按像素滚动，结果夹在 [0, maxScrollPx] 里。
+		// 返回是否真的动了 —— 滚到头时不用白刷一遍屏
+		bool scrollByPx(HWND hwnd, int deltaPx)
+		{
+			const int maxPx = maxScrollPx(hwnd);
+			int next = g_scrollOffsetPx + deltaPx;
+			next = next < 0 ? 0 : (next > maxPx ? maxPx : next);
+			if (next == g_scrollOffsetPx)
+				return false;
+
+			g_scrollOffsetPx = next;
+			updateHoverAtCursor(hwnd);
+			return true;
+		}
+
+		// 重建列表缓存。只在三处调用：窗口起来时一次、每次剪贴板入库后一次、
+		// 热键唤出时一次。hwnd 只用来量客户区高度（滚动上限依赖窗口尺寸）
+		void rebuildRows(clipvault::core::ClipStore& store, HWND hwnd)
 		{
 			g_rows.clear();
 			// 列表换了就不再有"悬停的那条"，否则下标会指向一条已经不存在的内容
@@ -174,6 +298,12 @@ namespace clipvault::platform::win32
 			try
 			{
 				const auto records = store.recent(clipvault::core::kClipLimit);
+
+				// 所有条目共用同一个「现在」，否则同一屏里相邻两条可能差出几毫秒，
+				// 分档边界上会出现「刚刚」和「1分钟前」并排的怪象
+				const std::int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+					std::chrono::system_clock::now().time_since_epoch()).count();
+
 				g_rows.reserve(records.size());
 				for (const auto& record : records)
 				{
@@ -181,6 +311,8 @@ namespace clipvault::platform::win32
 					row.id = record.id;
 					row.text = toWide(
 						clipvault::core::preparePreview(record.content, kPreviewBytes));
+					row.timeText = toWide(clipvault::core::formatRelativeTime(
+						record.lastUsedAt, nowMs));
 					g_rows.push_back(std::move(row));
 				}
 			}
@@ -189,6 +321,12 @@ namespace clipvault::platform::win32
 				// 消息处理函数里不能让异常跑出去，穿过消息循环会直接终止进程
 				std::printf("[list] rebuild failed: %s\n", e.what());
 			}
+
+			// 列表可能变短（换了库、条数被 trim 掉），像素偏移要夹到新上限，
+			// 否则会滚出一片空白
+			const int maxPx = maxScrollPx(hwnd);
+			if (g_scrollOffsetPx > maxPx)
+				g_scrollOffsetPx = maxPx;
 		}
 
 		LRESULT CALLBACK windowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
@@ -205,6 +343,13 @@ namespace clipvault::platform::win32
 				// 兜底：万一是在按住鼠标的状态下窗口被关掉，
 				// 这里把捕获解掉，否则这份捕获会一直留着，别的窗口收不到鼠标
 				ReleaseCapture();
+				// 角标字体可能是自建的，也可能退回到了正文那份 —— 别把同一份删两次
+				if (g_timeFont != nullptr && g_timeFont != g_font)
+				{
+					DeleteObject(g_timeFont);
+				}
+				g_timeFont = nullptr;
+
 				// 字体此时没被任何 DC 选着（绘制时换回过旧字体），可以安全删除。
 				// GetStockObject 拿到的系统字体不归我们管，g_fontOwned 用来区分。
 				if (g_fontOwned && g_font != nullptr)
@@ -275,7 +420,7 @@ namespace clipvault::platform::win32
 					auto* store = reinterpret_cast<clipvault::core::ClipStore*>(
 						GetWindowLongPtrW(hwnd, GWLP_USERDATA));
 					if (store != nullptr)
-						rebuildRows(*store);
+						rebuildRows(*store, hwnd);
 
 					ShowWindow(hwnd, SW_SHOW);
 					// 只是 ShowWindow 的话，窗口可能出现在别的窗口下面
@@ -347,14 +492,33 @@ namespace clipvault::platform::win32
 				const int contentTop = kMargin + kDragBarHeight;
 				const int contentBottom = clientRect.bottom - kMargin - kContentPadding;
 
-				// 只画能完整放下的条数，放不下的留给以后的滚动条
-				std::size_t visible = 0;
+				// 文本只在左侧这一段里折行，右侧 kTimeSlotWidth 是信息列。
+				// 窗口加宽了，文本区宽度保持和加宽前一致
+				const int textRight = contentRight - kTimeSlotWidth;
+
+				// 只画能完整放下的条数，其余的靠像素滚动翻
 				const int available = contentBottom - contentTop;
 				const int stride = g_itemHeight + kItemGap;
-				if (available > 0 && stride > 0)
-					visible = static_cast<std::size_t>(available / stride);
 
-				const std::size_t count = std::min(g_rows.size(), visible);
+				// 偏移是像素，先夹一次上限：rows 变短后可能还停在旧值上
+				const int maxPx = maxScrollPx(hwnd);
+				if (g_scrollOffsetPx > maxPx)
+					g_scrollOffsetPx = maxPx;
+				const int offsetPx = g_scrollOffsetPx;
+
+				// 从被遮住的最上面那条开始画，并多画一条兜底 ——
+				// 像素偏移可能让边界那条正好落在裁剪线之外
+				std::size_t firstRow = 0;
+				std::size_t count = 0;
+				if (stride > 0 && available > 0 && !g_rows.empty())
+				{
+					firstRow = static_cast<std::size_t>(offsetPx / stride);
+					if (firstRow >= g_rows.size())
+						firstRow = g_rows.size() - 1;
+					const std::size_t visibleRows =
+						static_cast<std::size_t>(available / stride) + 2;
+					count = std::min(visibleRows, g_rows.size() - firstRow);
+				}
 
 				// 一条都放不下（库是空的，或窗口小到连一条都容不下）：
 				// 在内容区正中画一行灰字，否则整片淡蓝分不清"没数据"和"程序坏了"
@@ -381,39 +545,54 @@ namespace clipvault::platform::win32
 					return 0;
 				}
 
+				// 像素滚动会让最上面那条只露出下半截，它的矩形 top 会跑到
+				// 内容区上方 —— 不裁剪就会画进顶部拖动区。
+				// 滚动条在右侧、不受这次裁剪影响。SaveDC 记住当前选中对象和裁剪区，
+				// RestoreDC 一并还原，省掉手工换回 previousBrush 那一步
+				const int savedDc = SaveDC(hdc);
+				IntersectClipRect(hdc,
+					contentLeft - kCardPadding, contentTop,
+					contentRight + kCardPadding, contentBottom);
+
 				// 卡片用的三档刷子和空画笔：整轮复用，循环外各建一次。
 				// 必须选一支 PS_NULL 画笔，否则每张卡片会被描一圈黑边。
 				HBRUSH cardBrush = CreateSolidBrush(kCardColor);
 				HBRUSH hoverBrush = CreateSolidBrush(kCardHoverColor);
 				HBRUSH pressedBrush = CreateSolidBrush(kCardPressedColor);
 				HPEN cardPen = CreatePen(PS_NULL, 0, RGB(0, 0, 0));
-				HBRUSH previousBrush = static_cast<HBRUSH>(SelectObject(hdc, cardBrush));
-				HPEN previousPen = static_cast<HPEN>(SelectObject(hdc, cardPen));
+				SelectObject(hdc, cardBrush);
+				SelectObject(hdc, cardPen);
 
 				for (std::size_t i = 0; i < count; ++i)
 				{
+					// 屏幕上的第 i 条对应 g_rows 里的 firstRow + i。
+					// top 已经减掉像素偏移，最上面那条可能是负值，交给裁剪
+					const std::size_t index = firstRow + i;
+
 					// DrawTextW 第 4 个参数是非 const 的 LPRECT，
 					// 必须传一个能取地址的局部变量（对临时对象取地址不合法）
 					RECT row{};
 					row.left = contentLeft;
-					row.top = contentTop + static_cast<int>(i) * stride;
-					row.right = contentRight;
+					row.top = contentTop + static_cast<int>(index) * stride - offsetPx;
+					row.right = textRight;
 					row.bottom = row.top + g_itemHeight;
 
 					// 先铺卡片，再画文字。顺序反了卡片会盖住刚画好的字。
 					// 卡片比文字矩形四周各外扩 kCardPadding，文字才有内边距感。
 					// 按下优先于悬停：按住时鼠标一定停在这一条上，该显示更深的那档
 					HBRUSH brush = cardBrush;
-					if (i == g_pressedIndex)
+					if (index == g_pressedIndex)
 						brush = pressedBrush;
-					else if (i == g_hoverIndex)
+					else if (index == g_hoverIndex)
 						brush = hoverBrush;
 					SelectObject(hdc, brush);
 
+					// 卡片横跨整行（含右侧信息列），而文本矩形只占左边那一段，
+					// 所以卡片边界取 contentRight，不能用 row.right
 					RECT block{};
-					block.left = row.left - kCardPadding;
+					block.left = contentLeft - kCardPadding;
 					block.top = row.top - kCardPadding;
-					block.right = row.right + kCardPadding;
+					block.right = contentRight + kCardPadding;
 					block.bottom = row.bottom + kCardPadding;
 					RoundRect(hdc,
 						block.left, block.top, block.right, block.bottom,
@@ -421,16 +600,76 @@ namespace clipvault::platform::win32
 
 					// DT_WORDBREAK 在给定高度内自动折行，超出的行直接被裁掉；
 					// DT_NOPREFIX 让 '&' 原样显示，否则会被当成加速键前缀吃掉
-					DrawTextW(hdc, g_rows[i].text.c_str(), -1, &row,
+					DrawTextW(hdc, g_rows[index].text.c_str(), -1, &row,
 						DT_LEFT | DT_TOP | DT_WORDBREAK | DT_NOPREFIX);
+
+					// 角标：右上角的相对时间。只换字体和颜色，不影响正文
+					SelectObject(hdc, g_timeFont);
+					SetTextColor(hdc, kTimeColor);
+
+					// 时间独占右侧信息列，右对齐到卡片内沿（卡片外扩 3，这里收到 +1）
+					RECT timeRect{};
+					timeRect.left = textRight;
+					timeRect.top = row.top + kTimeAreaTop;
+					timeRect.right = contentRight + 1;
+					timeRect.bottom = row.bottom;
+					DrawTextW(hdc, g_rows[index].timeText.c_str(), -1, &timeRect,
+						DT_RIGHT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX);
+
+					// 换回正文字体，下一轮的正文 DrawTextW 还要用
+					SelectObject(hdc, g_font);
+					SetTextColor(hdc, kTextColor);
 				}
 
-				SelectObject(hdc, previousBrush);
-				SelectObject(hdc, previousPen);
+				// 恢复选中对象和裁剪区。删刷子之前必须先让它们不再被选中
+				RestoreDC(hdc, savedDc);
+
 				DeleteObject(cardBrush);
 				DeleteObject(hoverBrush);
 				DeleteObject(pressedBrush);
 				DeleteObject(cardPen);
+
+				// ---------- 滚动条 ----------
+				// 只在内容放不下时显示。滑块位置按像素比例算，和条目序号无关，
+				// 所以滚动看起来是连续的
+				const std::size_t totalRows = g_rows.size();
+				const std::size_t visibleRows = visibleRowCount(hwnd);
+				if (totalRows > visibleRows && maxPx > 0)
+				{
+					const int trackHeight = contentBottom - contentTop;
+					const int barLeft = clientRect.right - kMargin - kScrollBarWidth;
+					const int barRight = barLeft + kScrollBarWidth;
+
+					HBRUSH trackBrush = CreateSolidBrush(kScrollTrackColor);
+					HBRUSH thumbBrush = CreateSolidBrush(kScrollThumbColor);
+					HPEN nullPen = CreatePen(PS_NULL, 0, RGB(0, 0, 0));
+					HBRUSH oldBrush = static_cast<HBRUSH>(SelectObject(hdc, trackBrush));
+					HPEN oldPen = static_cast<HPEN>(SelectObject(hdc, nullPen));
+
+					RoundRect(hdc, barLeft, contentTop, barRight, contentBottom,
+						kScrollBarWidth, kScrollBarWidth);
+
+					int thumbHeight = trackHeight * static_cast<int>(visibleRows)
+						/ static_cast<int>(totalRows);
+					if (thumbHeight < kScrollBarMinThumb)
+						thumbHeight = kScrollBarMinThumb;
+					if (thumbHeight > trackHeight)
+						thumbHeight = trackHeight;
+
+					const int travel = trackHeight - thumbHeight;
+					const int thumbTop = contentTop
+						+ (travel > 0 ? travel * offsetPx / maxPx : 0);
+
+					SelectObject(hdc, thumbBrush);
+					RoundRect(hdc, barLeft, thumbTop, barRight, thumbTop + thumbHeight,
+						kScrollBarWidth, kScrollBarWidth);
+
+					SelectObject(hdc, oldBrush);
+					SelectObject(hdc, oldPen);
+					DeleteObject(trackBrush);
+					DeleteObject(thumbBrush);
+					DeleteObject(nullPen);
+				}
 
 				SelectObject(hdc, previousFont);
 
@@ -442,6 +681,22 @@ namespace clipvault::platform::win32
 				DeleteDC(hdc);
 
 				EndPaint(hwnd, &ps);
+				return 0;
+			}
+
+			case WM_MOUSEWHEEL:
+			{
+				// wParam 高字是有符号增量，一格滚轮是 WHEEL_DELTA（120）。
+				// 触摸板会发 30/60 这种零碎值，换算成像素不足 1 的部分留到下次，
+				// 否则轻扫会被反复取整成 0，完全没有反应
+				g_scrollRemainderPx += GET_WHEEL_DELTA_WPARAM(wParam) * kScrollStepPx;
+				const int deltaPx = g_scrollRemainderPx / WHEEL_DELTA;
+				if (deltaPx != 0)
+					g_scrollRemainderPx -= deltaPx * WHEEL_DELTA;
+
+				// 滚轮往前推（增量正）是想看更新的内容，列表往上卷，偏移减小
+				if (deltaPx != 0 && scrollByPx(hwnd, -deltaPx))
+					InvalidateRect(hwnd, nullptr, FALSE);
 				return 0;
 			}
 
@@ -470,7 +725,7 @@ namespace clipvault::platform::win32
 
 				// 把鼠标纵坐标换算成第几条。
 				// 卡片之间的 4px 间隙也算进上下相邻的那条，肉眼分辨不出来
-				const std::size_t index = hitTestRow(GET_Y_LPARAM(lParam));
+				const std::size_t index = hitTestRow(hwnd, GET_Y_LPARAM(lParam));
 
 				// 只在真的换了条目时重绘，鼠标每动一像素都刷屏没必要
 				if (index != g_hoverIndex)
@@ -494,7 +749,7 @@ namespace clipvault::platform::win32
 			{
 				// 目前只做视觉：按下时卡片变色。
 				// 真正"把内容写回剪贴板"要等后续步骤，这里刻意不做
-				const std::size_t index = hitTestRow(GET_Y_LPARAM(lParam));
+				const std::size_t index = hitTestRow(hwnd, GET_Y_LPARAM(lParam));
 				if (index != g_pressedIndex)
 				{
 					g_pressedIndex = index;
@@ -594,7 +849,7 @@ namespace clipvault::platform::win32
 						// 入库后重建缓存再请求重绘。
 						// InvalidateRect 第三参传 FALSE：背景自己画，
 						// 让系统先擦一遍的话中间会闪一下
-						rebuildRows(*store);
+						rebuildRows(*store, hwnd);
 						InvalidateRect(hwnd, nullptr, FALSE);
 					}
 					catch (const std::exception& e)
@@ -691,9 +946,19 @@ namespace clipvault::platform::win32
 			g_itemHeight = g_lineHeight * 2;
 		}
 
+		// 角标的小号字体，-9 比正文的 -12 小两档。建失败就退回正文字体，
+		// 角标会偏大但不至于画不出来
+		g_timeFont = CreateFontW(
+			-9, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+			DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+			CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
+			L"Microsoft YaHei UI");
+		if (g_timeFont == nullptr)
+			g_timeFont = g_font;
+
 		// 先把库里已有的记录读进来。必须在 UpdateWindow 之前：
 		// UpdateWindow 会立刻发一次 WM_PAINT，缓存没准备好首帧就是空的
-		rebuildRows(store);
+		rebuildRows(store, hwnd);
 
 		// ---------- 第四步：把窗口裁成圆角矩形 ----------
 		// 前四个参数是外接矩形；右边界和下边界是"排他"的，

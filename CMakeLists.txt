@@ -13,6 +13,7 @@ target_include_directories(third_party_sqlite3 PUBLIC external/sqlite3)
 add_library(clipvault_core STATIC
 	src/core/textNormalize.cpp
 	src/core/textPreview.cpp
+	src/core/timeFormat.cpp
 	src/core/clipStore.cpp)
 target_include_directories(clipvault_core PUBLIC include)
 target_link_libraries(clipvault_core PUBLIC third_party_sqlite3)
@@ -43,6 +44,7 @@ add_executable(clipvault_tests
 	external/catch2/catch_amalgamated.cpp
 	tests/test_textNormalize.cpp
 	tests/test_textPreview.cpp
+	tests/test_timeFormat.cpp
 	tests/test_clipStore.cpp)
 target_include_directories(clipvault_tests PRIVATE external/catch2)
 target_link_libraries(clipvault_tests PRIVATE clipvault_core)
