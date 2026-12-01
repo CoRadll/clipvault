@@ -45,7 +45,8 @@ add_executable(clipvault_tests
 	tests/test_textNormalize.cpp
 	tests/test_textPreview.cpp
 	tests/test_timeFormat.cpp
-	tests/test_clipStore.cpp)
+	tests/test_clipStore.cpp
+	tests/test_favorites.cpp)
 target_include_directories(clipvault_tests PRIVATE external/catch2)
 target_link_libraries(clipvault_tests PRIVATE clipvault_core)
 if (MSVC)

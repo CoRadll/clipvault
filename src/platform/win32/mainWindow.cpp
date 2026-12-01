@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <exception>
@@ -116,6 +117,19 @@ namespace clipvault::platform::win32
 		// DrawTextW 从行顶开始画，字体自带内部 leading，留 1 反而显得低
 		constexpr int kTimeAreaTop = -2;
 
+		// 右侧信息列里的两个动作图标：星标和垃圾桶并排，纵向居中。
+		// 只在鼠标悬停的那一行显示，不占平时的视觉空间
+		constexpr int kActionSize = 18;
+		constexpr int kActionGap = 8;        // 两个图标之间
+		// 两个图标整体在信息列里居中：列宽 56，图标总宽 44，左边空 6
+		constexpr int kActionCenterOffset =
+			(kTimeSlotWidth - (kActionSize * 2 + kActionGap)) / 2;
+		// 已收藏填实心灰，未收藏只描一圈浅灰蓝
+		constexpr COLORREF kStarFilledColor = RGB(140, 155, 175);
+		constexpr COLORREF kStarOutlineColor = RGB(160, 175, 195);
+		constexpr COLORREF kTrashColor = RGB(150, 165, 185);
+		constexpr double kPi = 3.14159265358979323846;
+
 		// 列表里的一条。两样东西必须一起存：
 		//   id   —— 点击时要靠它回数据库取原文
 		//   text —— 已经处理好的预览宽字符，直接拿去画
@@ -129,6 +143,8 @@ namespace clipvault::platform::win32
 			// 和 text 一样在 rebuildRows 时算好，绘制时不再取系统时间，
 			// 免得每次重绘都重新格式化一遍
 			std::wstring  timeText;
+			// 是否已收藏。决定星标画实心还是空心，点击时决定是收藏还是取消
+			bool isFavorite = false;
 		};
 
 		// 列表内容，顺序就是显示顺序（最近的在前）。
@@ -140,6 +156,10 @@ namespace clipvault::platform::win32
 
 		// 鼠标按住在第几条。也是纯视觉，动作（写剪贴板）还没接
 		std::size_t g_pressedIndex = kNoHover;
+
+		// 这次按下是不是落在星标上。松开时据此分流：
+		// 星标 → 切换收藏，卡片其他区域 → 写回剪贴板
+		bool g_pressedOnStar = false;
 
 		// 列表从内容区顶部往上卷了多少像素。0 表示最上面就是最新的一条。
 		// 用像素而不是「第几条」：滚动可以停在半条卡片上，位置是连续的，
@@ -272,6 +292,176 @@ namespace clipvault::platform::win32
 			g_hoverIndex = hitTestRow(hwnd, cursor.y);
 		}
 
+		// 列表内容区的左/右边界（客户区坐标）。
+		// 和 contentBounds 一样，绘制和命中测试共用，别各算一遍
+		void contentX(HWND hwnd, int& left, int& right)
+		{
+			RECT client{};
+			GetClientRect(hwnd, &client);
+			left = kMargin + kContentPadding;
+			right = client.right - kMargin - kContentPadding;
+		}
+
+		// 某一行在屏幕上的文字矩形（已计入像素滚动偏移）。
+		// 右边界是文本区，不含右侧信息列
+		RECT rowRectFor(HWND hwnd, std::size_t index)
+		{
+			int top = 0;
+			int bottom = 0;
+			contentBounds(hwnd, top, bottom);
+
+			int left = 0;
+			int right = 0;
+			contentX(hwnd, left, right);
+
+			const int stride = g_itemHeight + kItemGap;
+
+			RECT r{};
+			r.left = left;
+			r.top = top + static_cast<int>(index) * stride - g_scrollOffsetPx;
+			r.right = right - kTimeSlotWidth;
+			r.bottom = r.top + g_itemHeight;
+			return r;
+		}
+
+		// 某一行的星标矩形：信息列里偏左，纵向居中
+		RECT starRectFor(HWND hwnd, std::size_t index)
+		{
+			const RECT row = rowRectFor(hwnd, index);
+
+			RECT r{};
+			r.left = row.right + kActionCenterOffset;
+			r.right = r.left + kActionSize;
+			r.top = row.top + (g_itemHeight - kActionSize) / 2;
+			r.bottom = r.top + kActionSize;
+			return r;
+		}
+
+		// 垃圾桶矩形：星标右边隔一个间距，纵向和星标对齐
+		RECT trashRectFor(HWND hwnd, std::size_t index)
+		{
+			const RECT star = starRectFor(hwnd, index);
+
+			RECT r{};
+			r.left = star.right + kActionGap;
+			r.right = r.left + kActionSize;
+			r.top = star.top;
+			r.bottom = star.bottom;
+			return r;
+		}
+
+		// 画一个五角星。filled 为真填金色实心，否则只描一圈灰蓝
+		void drawStar(HDC hdc, const RECT& box, bool filled)
+		{
+			const int cx = (box.left + box.right) / 2;
+			const int cy = (box.top + box.bottom) / 2;
+			const int outer = (box.right - box.left) / 2;
+			const int inner = outer * 2 / 5;
+
+			// 从正上方开始，每 36° 取一个点，外接圆和外接圆交替，共 10 个顶点
+			POINT star[10];
+			for (int i = 0; i < 10; ++i)
+			{
+				const double angle = -kPi / 2.0 + i * kPi / 5.0;
+				const int radius = (i % 2 == 0) ? outer : inner;
+				star[i].x = cx + static_cast<LONG>(radius * std::cos(angle) + 0.5);
+				star[i].y = cy + static_cast<LONG>(radius * std::sin(angle) + 0.5);
+			}
+
+			if (filled)
+			{
+				HBRUSH brush = CreateSolidBrush(kStarFilledColor);
+				HPEN pen = CreatePen(PS_NULL, 0, RGB(0, 0, 0));
+				HBRUSH oldBrush = static_cast<HBRUSH>(SelectObject(hdc, brush));
+				HPEN oldPen = static_cast<HPEN>(SelectObject(hdc, pen));
+				Polygon(hdc, star, 10);
+				SelectObject(hdc, oldBrush);
+				SelectObject(hdc, oldPen);
+				DeleteObject(brush);
+				DeleteObject(pen);
+			}
+			else
+			{
+				HPEN pen = CreatePen(PS_SOLID, 1, kStarOutlineColor);
+				// HOLLOW_BRUSH 是系统库存对象，不归我们删
+				HBRUSH oldBrush = static_cast<HBRUSH>(SelectObject(hdc, GetStockObject(HOLLOW_BRUSH)));
+				HPEN oldPen = static_cast<HPEN>(SelectObject(hdc, pen));
+				Polygon(hdc, star, 10);
+				SelectObject(hdc, oldBrush);
+				SelectObject(hdc, oldPen);
+				DeleteObject(pen);
+			}
+		}
+
+		// 重建列表缓存（定义在下面，这里先声明：toggleFavorite 要用到它）
+		void rebuildRows(clipvault::core::ClipStore& store, HWND hwnd);
+
+		// 画一个小垃圾桶：提手 + 盖子 + 上宽下窄的梯形桶身。
+		// 只用线条勾勒，和系统图标观感接近
+		void drawTrash(HDC hdc, const RECT& box, COLORREF color)
+		{
+			HPEN pen = CreatePen(PS_SOLID, 1, color);
+			HBRUSH oldBrush = static_cast<HBRUSH>(SelectObject(hdc, GetStockObject(HOLLOW_BRUSH)));
+			HPEN oldPen = static_cast<HPEN>(SelectObject(hdc, pen));
+
+			const int left = box.left;
+			const int top = box.top;
+			const int right = box.right;
+			const int bottom = box.bottom;
+
+			// 提手
+			Rectangle(hdc, left + 5, top, right - 5, top + 2);
+
+			// 盖子
+			Rectangle(hdc, left + 2, top + 2, right - 2, top + 4);
+
+			// 桶身
+			POINT body[4];
+			body[0] = { left + 3, top + 5 };
+			body[1] = { right - 3, top + 5 };
+			body[2] = { right - 4, bottom };
+			body[3] = { left + 4, bottom };
+			Polygon(hdc, body, 4);
+
+			SelectObject(hdc, oldBrush);
+			SelectObject(hdc, oldPen);
+			DeleteObject(pen);
+		}
+
+		// 切换某一条的收藏状态。收藏传 clip id；取消收藏要先回库取原文，
+		// 因为 unfavorite 是按内容定位的（收藏条目可能已被 trim 出 clips）
+		void toggleFavorite(HWND hwnd, clipvault::core::ClipStore& store, std::size_t index)
+		{
+			if (index >= g_rows.size())
+				return;
+
+			try
+			{
+				if (g_rows[index].isFavorite)
+				{
+					const std::string content = store.contentById(g_rows[index].id);
+					if (!content.empty())
+						store.unfavorite(content.c_str());
+				}
+				else
+				{
+					store.favorite(g_rows[index].id);
+				}
+
+				// 收藏状态变了，列表缓存和星标都要跟着更新
+				rebuildRows(store, hwnd);
+				// rebuildRows 会清掉悬停行，这里按光标位置补回来，
+				// 否则点完星标后指针还停在原地，星标却先消失了
+				updateHoverAtCursor(hwnd);
+				InvalidateRect(hwnd, nullptr, FALSE);
+			}
+			catch (const std::exception& e)
+			{
+				// 消息处理函数里不能让异常跑出去
+				std::printf("[favorite] toggle failed: %s\n", e.what());
+			}
+		}
+
 		// 按像素滚动，结果夹在 [0, maxScrollPx] 里。
 		// 返回是否真的动了 —— 滚到头时不用白刷一遍屏
 		bool scrollByPx(HWND hwnd, int deltaPx)
@@ -313,6 +503,7 @@ namespace clipvault::platform::win32
 						clipvault::core::preparePreview(record.content, kPreviewBytes));
 					row.timeText = toWide(clipvault::core::formatRelativeTime(
 						record.lastUsedAt, nowMs));
+					row.isFavorite = record.isFavorite;
 					g_rows.push_back(std::move(row));
 				}
 			}
@@ -619,6 +810,27 @@ namespace clipvault::platform::win32
 					// 换回正文字体，下一轮的正文 DrawTextW 还要用
 					SelectObject(hdc, g_font);
 					SetTextColor(hdc, kTextColor);
+
+					// 动作图标：只在鼠标悬停的那一行出现，平时不干扰阅读。
+					// 星标和垃圾桶并排在信息列里、纵向居中
+					if (index == g_hoverIndex)
+					{
+						const int iconTop = row.top + (g_itemHeight - kActionSize) / 2;
+
+						RECT star{};
+						star.left = row.right + kActionCenterOffset;
+						star.top = iconTop;
+						star.right = star.left + kActionSize;
+						star.bottom = star.top + kActionSize;
+						drawStar(hdc, star, g_rows[index].isFavorite);
+
+						RECT trash{};
+						trash.left = star.right + kActionGap;
+						trash.top = iconTop;
+						trash.right = trash.left + kActionSize;
+						trash.bottom = trash.top + kActionSize;
+						drawTrash(hdc, trash, kTrashColor);
+					}
 				}
 
 				// 恢复选中对象和裁剪区。删刷子之前必须先让它们不再被选中
@@ -747,9 +959,19 @@ namespace clipvault::platform::win32
 
 			case WM_LBUTTONDOWN:
 			{
-				// 目前只做视觉：按下时卡片变色。
-				// 真正"把内容写回剪贴板"要等后续步骤，这里刻意不做
+				// 按下时只判断落点、改视觉，动作一律放松开时执行（R4）。
+				// 这里要区分按的是星标还是卡片，松开时才知道该收藏还是该写回
 				const std::size_t index = hitTestRow(hwnd, GET_Y_LPARAM(lParam));
+
+				g_pressedOnStar = false;
+				if (index != kNoHover && index < g_rows.size())
+				{
+					RECT star = starRectFor(hwnd, index);
+					POINT pt{ GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+					if (PtInRect(&star, pt))
+						g_pressedOnStar = true;
+				}
+
 				if (index != g_pressedIndex)
 				{
 					g_pressedIndex = index;
@@ -765,8 +987,8 @@ namespace clipvault::platform::win32
 
 			case WM_LBUTTONUP:
 			{
-				// 松开时执行写回，按 R4：按下只改视觉，动作放这里。
-				// 这样「按下后把鼠标拖走再松开」等于放弃，不会误写剪贴板
+				// 松开时执行动作，按 R4：按下只改视觉，动作放这里。
+				// 这样「按下后把鼠标拖走再松开」等于放弃，不会误触发
 				const bool hasTarget = g_pressedIndex != kNoHover
 					&& g_pressedIndex < g_rows.size();
 
@@ -777,22 +999,31 @@ namespace clipvault::platform::win32
 
 					if (store != nullptr)
 					{
-						// 列表里存的是截断过的预览，写回必须回数据库拿原文
-						const std::int64_t id = g_rows[g_pressedIndex].id;
-						try
+						if (g_pressedOnStar)
 						{
-							const std::string original = store->contentById(id);
-							if (!original.empty())
-								writeClipboardText(original);
+							// 点在星标上：只切换收藏，不写剪贴板
+							toggleFavorite(hwnd, *store, g_pressedIndex);
 						}
-						catch (const std::exception& e)
+						else
 						{
-							// 消息处理函数里不能让异常跑出去
-							std::printf("[click] write back failed: %s\n", e.what());
+							// 列表里存的是截断过的预览，写回必须回数据库拿原文
+							const std::int64_t id = g_rows[g_pressedIndex].id;
+							try
+							{
+								const std::string original = store->contentById(id);
+								if (!original.empty())
+									writeClipboardText(original);
+							}
+							catch (const std::exception& e)
+							{
+								// 消息处理函数里不能让异常跑出去
+								std::printf("[click] write back failed: %s\n", e.what());
+							}
 						}
 					}
 				}
 
+				g_pressedOnStar = false;
 				if (g_pressedIndex != kNoHover)
 				{
 					g_pressedIndex = kNoHover;

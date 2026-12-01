@@ -1,6 +1,6 @@
 # ClipVault 项目状态
 
-> 新会话接续先读这个文件。它记录：项目是什么、做到哪了、下一步做什么。
+> 开工先读这个文件。它记录：项目是什么、做到哪了、下一步做什么。
 
 ## 项目
 
@@ -52,7 +52,7 @@ CI：每次 push 到 main 会在 `windows-latest` 上构建并跑测试。
 
 - **M0 工程基线** ✅ 能编译、能测试、CI 能跑
 - **M1 能日常使用** ✅ 复制 → 热键唤出 → 列表看到 → 点一条写回 → 托盘常驻
-- **M2 好用**（进行中）—— 滚动 ✅、时间小字 ✅、关键词过滤（已砍掉，见 `DECISIONS.md` U7）、收藏
+- **M2 好用**（进行中）—— 滚动 ✅、时间小字 ✅、关键词过滤（已砍掉，见 `DECISIONS.md` U7）、收藏（数据层 ✅，视图未做）、星标 ✅、垃圾桶（图标 ✅，动作未接）
 - **M3 给别人用** —— 数据库路径、配置持久化、文档、发布
 
 M1 已经能日常用了。M2/M3 是方向，不占当前排期。
@@ -68,38 +68,76 @@ M1 已经能日常用了。M2/M3 是方向，不占当前排期。
 | mainWindow | platform/win32 | 窗口、拖动、圆角、双色背景完成 |
 | clipboardReader | platform/win32 | 监听 + 读取 + 归一化 + 入库完成 |
 | CI | `.github/workflows/ci.yml` | 构建 + 跑测试 |
-| 收藏库 FavoriteStore | core | 未开始 |
+| 收藏库 | core | 完成：并进 `ClipStore`，`favorite` / `unfavorite` / `favorites` + 6 个用例；`remove` 只有声明 |
 | UI 列表显示 | platform/win32 | 完成：卡片列表、空状态、悬停/按下反馈、双缓冲 |
 | 全局热键 | platform/win32 | 完成：Ctrl+Alt+V 唤出，ESC / 失焦收起 |
 | 托盘图标 | platform/win32 | 完成：右键退出；挂不上时降级为窗口常显 |
 | 单实例 | platform/win32 | 完成：命名互斥体，第二个实例只唤起已有窗口 |
 | 滚动 | platform/win32 | 完成：像素滚动 + 右侧细滚动条（只指示、不可拖），滚轮一格 60px |
 | 时间角标 | core + platform | 完成：`last_used_at` 分档（刚刚 / 分钟 / 小时 / 昨天 / 月日），右侧独立信息列 9px 浅灰 |
+| 动作图标 | platform/win32 | 星标完成（悬停显示、点击切换、实心灰）；垃圾桶只有图标，点击未接线 |
 
 ## 下一步
 
-M2 全部任务。滚动已完成，剩下三件按依赖顺序做；每件都先给方案、拍板后再动手：
+M2 收尾还剩两件事，另有一项留给最后的 UI 微调。
 
-| # | 任务 | 状态 | 依赖 / 要点 |
-|---|---|---|---|
-| 1 | 像素滚动 + 滚动条 | ✅ 完成 | 偏移用像素；半截卡片靠 `IntersectClipRect` 裁剪；滚动条只指示不可拖 |
-| 2 | 条目时间小字 | ✅ 完成 | `core::formatRelativeTime` 按 `last_used_at` 分档；右侧独立信息列 9px 浅灰 |
-| 3 | 收藏 | 未开始 | `FavoriteStore`（D4 独立表）+ 收藏入口 UI；跨 Store 事务未决（见「未决问题」） |
+### 已完成（2026-12-02）
 
-关键词过滤原计划在收藏之前，已决定砍掉：剪贴板是临时保管，长期保存靠收藏，100 条上限加上滚动够用。理由和触发条件见 `DECISIONS.md` U7。
+- 收藏数据层：`favorite(id)` / `unfavorite(content)` / `favorites()` 全部实现，41 个用例全绿
+- 星标：悬停行显示，点击切换收藏，已收藏画实心灰
+- 垃圾桶：悬停行显示，**动作还没接**（`ClipStore::remove` 尚未实现）
+- 方案 B 定稿：收藏只存 `favorites`，`clips` 是纯临时区，`trimTo` 不豁免（见 `DECISIONS.md` D4）
+
+### 待做
+
+| # | 任务 | 依赖 / 要点 |
+|---|---|---|
+| 1 | 收藏视图 | 切换入口（快捷键或顶部按钮未定）；数据源在 `clips.recent()` 和 `favorites()` 之间切；行要记住来源 |
+| 2 | 删除接线 | 先实现 `ClipStore::remove(id)`，再接垃圾桶的点击 |
+| 3 | UI 微调 | 等整体完成再做，参数集中在 [`UI-PARAMS.md`](UI-PARAMS.md) |
+
+### 注意
+
+- 收藏视图里取消收藏传 content，不是 id；`unfavorite` 接口就是按内容删的
+- `clips.id` 和 `favorites.id` 各自自增，列表行必须记住来源
+- 删除语义已定为「彻底删除」（clips 行 + favorites 同内容）
+
+### `ClipStore::remove` 的关键 SQL
+
+```sql
+-- 删除：先删 favorites 同内容，再删 clips。
+-- 顺序不能反：clips 行删掉后，子查询就查不到内容了
+DELETE FROM favorites WHERE content = (SELECT content FROM clips WHERE id = ?1);
+DELETE FROM clips WHERE id = ?1;
+```
+
+```cpp
+// 事务：BEGIN IMMEDIATE 一开始就拿写锁，避免和别的连接交错。
+// 注意异常路径：只写 BEGIN 不写 ROLLBACK，语句抛出去时事务会一直挂着。
+sqlite3_exec(db_, "BEGIN IMMEDIATE", nullptr, nullptr, nullptr);
+// ... 两条语句都成功 ...
+sqlite3_exec(db_, "COMMIT", nullptr, nullptr, nullptr);
+// 任何一步失败：先 ROLLBACK，再把异常抛出去
+```
+
+建议把 `COMMIT` / `ROLLBACK` 包成一个小的 RAII 对象（构造时 `BEGIN`，析构时按是否已提交决定 `COMMIT` / `ROLLBACK`），否则每个抛异常的分支都要记得回滚。
+
+### 关键词过滤的去向
+
+原计划在收藏之前，已决定砍掉：剪贴板是临时保管，长期保存靠收藏，100 条上限加上滚动够用。理由和触发条件见 `DECISIONS.md` U7。
 
 M2 的验收标准：日常用起来不用回翻文档，也不会误操作。
 
 ## 工作约定
 
-- 每次会话结束后更新本文件的「模块状态」和「下一步」
+- 每次协作收尾时更新本文件的「模块状态」和「下一步」
 - 出现新的架构决定时，在 `DECISIONS.md` 对应分类末尾追加一条
-- **收尾时一并给出推荐的 commit message**。提交由用户手动执行，agent 只负责给建议、不代提交
+- **收尾时一并给出建议的提交信息**。提交由用户手动执行，agent 只负责给建议、不代提交
 
 ## 未决问题
 
 - **数据库路径**：已定使用相对路径 `clips.db`（落在工作目录）。正式分发前要改成 exe 同目录（用 `GetModuleFileNameW`）或 `LOCALAPPDATA`
-- **收藏的跨 Store 事务**：收藏动作要同时"插入 favorites + 标记 clips"，两个 Store 独立连接时无法原子。方案未定
+- **收藏视图**：数据源、切换入口、行来源标识都还没定，详见「下一步」
 - **窗口总在最前**（`WS_EX_TOPMOST`）会挡住其他窗口，调试时不方便
 - **预览截断长度**：`kPreviewBytes` 是 300，对中文约 100 字，远超两行能显示的量，多出的部分截进来又被 `DrawTextW` 裁掉
 - **托盘图标还是系统默认**：现在用 `IDI_APPLICATION` 占位，要换成自己的 `.ico`
