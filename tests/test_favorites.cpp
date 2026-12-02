@@ -142,3 +142,84 @@ TEST_CASE("重新复制已收藏的内容，星标仍为实心")
 	REQUIRE(rows[0].content == "hello");
 	REQUIRE(rows[0].isFavorite);
 }
+
+// ---------- 删除 ----------
+
+TEST_CASE("删除：clips 里对应记录消失，其他记录不受影响")
+{
+	clipvault::core::ClipStore store(kMemoryDb);
+	store.insert("alpha");
+	tick();
+	store.insert("beta");
+	tick();
+	store.insert("gamma");
+
+	std::int64_t betaId = 0;
+	for (const auto& record : store.recent(10))
+	{
+		if (record.content == "beta")
+			betaId = record.id;
+	}
+	REQUIRE(betaId != 0);
+
+	store.remove(betaId);
+
+	const auto after = store.recent(10);
+	REQUIRE(after.size() == 2);
+	REQUIRE(after[0].content == "gamma");
+	REQUIRE(after[1].content == "alpha");
+}
+
+TEST_CASE("删除：已收藏的条目会被同时从 favorites 清掉")
+{
+	clipvault::core::ClipStore store(kMemoryDb);
+	store.insert("hello");
+	const auto id = store.recent(10)[0].id;
+
+	store.favorite(id);
+	REQUIRE(store.favorites().size() == 1);
+
+	store.remove(id);
+
+	REQUIRE(store.recent(10).empty());
+	REQUIRE(store.favorites().empty());
+}
+
+TEST_CASE("删除：删不存在的 id 不抛异常")
+{
+	clipvault::core::ClipStore store(kMemoryDb);
+	store.insert("hello");
+
+	REQUIRE_NOTHROW(store.remove(999));
+
+	// 不存在的 id 不该影响任何数据
+	REQUIRE(store.recent(10).size() == 1);
+	REQUIRE(store.favorites().empty());
+}
+
+TEST_CASE("删除：未收藏的条目不会误删 favorites")
+{
+	clipvault::core::ClipStore store(kMemoryDb);
+	store.insert("keep me");
+	store.insert("delete me");
+
+	std::int64_t keepId = 0;
+	std::int64_t deleteId = 0;
+	for (const auto& record : store.recent(10))
+	{
+		if (record.content == "keep me")
+			keepId = record.id;
+		else
+			deleteId = record.id;
+	}
+	REQUIRE(keepId != 0);
+	REQUIRE(deleteId != 0);
+
+	store.favorite(keepId);
+	store.remove(deleteId);
+
+	REQUIRE(store.recent(10).size() == 1);
+	REQUIRE(store.recent(10)[0].content == "keep me");
+	REQUIRE(store.favorites().size() == 1);
+	REQUIRE(store.favorites()[0].content == "keep me");
+}

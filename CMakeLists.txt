@@ -34,6 +34,10 @@ if (WIN32)
 	# NOMINMAX 关掉 windows.h 里的 min / max 宏。
 	# 不关的话 std::min(a, b) 会被宏改写成 std::((a) < (b) ? (a) : (b))，编译直接报错。
 	target_compile_definitions(clipvault PRIVATE UNICODE _UNICODE NOMINMAX)
+
+	# GUI 子系统：启动时系统不再分配控制台窗口，连闪一下都不会有。
+	# ENTRY 指回 mainCRTStartup，这样入口仍然写 main()，不用改成 WinMain。
+	target_link_options(clipvault PRIVATE /SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup)
 endif()
 if (MSVC)
 	target_compile_options(clipvault PRIVATE /Zc:__cplusplus /permissive- /W4 /utf-8)

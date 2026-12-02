@@ -61,6 +61,25 @@ namespace clipvault::core
 			sqlite3* db_ = nullptr;
 			bool committed_ = false;
 		};
+
+		// 执行一条带单个 int64 参数的写语句。
+		// 收藏、取消收藏、删除里重复的那套 prepare → bind → step → finalize 收口在这里，
+		// 各函数只管拼 SQL。what 用来拼错误消息，标明是哪条语句出的错。
+		//
+		// 注意 step 的结果必须先存下来，finalize 之后再判断 —— 语句释放后就不能再用了。
+		void execWriteWithId(sqlite3* db, const char* sql, std::int64_t id, const char* what)
+		{
+			sqlite3_stmt* stmt = nullptr;
+			if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) != SQLITE_OK)
+				throw std::runtime_error(std::string(what) + " prepare failed: " + sqlite3_errmsg(db));
+
+			sqlite3_bind_int64(stmt, 1, id);
+			const int rc = sqlite3_step(stmt);
+			sqlite3_finalize(stmt);
+
+			if (rc != SQLITE_DONE)
+				throw std::runtime_error(std::string(what) + " failed: " + sqlite3_errmsg(db));
+		}
 	}
 
 	ClipStore::ClipStore(const std::string& dbPath)
@@ -73,6 +92,15 @@ namespace clipvault::core
 			db_ = nullptr;
 			throw std::runtime_error(message);
 		}
+
+		// 性能：SQLite 默认 synchronous = FULL，每个写事务提交都要 fsync 落盘。
+		// 收藏、删除、复制入库各触发一次提交，表现为点击后明显卡顿。
+		//   WAL  —— 写日志而不是重写整个库
+		//   NORMAL —— 提交不等 fsync。进程崩溃最多丢最后一个事务，不会损坏数据库；
+		//             只有断电才可能丢最近几条。对剪贴板应用完全可以接受
+		// 失败不该阻止启动，所以返回值不检查（:memory: 库上 WAL 也会静默保持原模式）
+		sqlite3_exec(db_, "PRAGMA journal_mode = WAL", nullptr, nullptr, nullptr);
+		sqlite3_exec(db_, "PRAGMA synchronous = NORMAL", nullptr, nullptr, nullptr);
 
 		const char* kCreateSql =
 		"CREATE TABLE IF NOT EXISTS clips ("
@@ -379,5 +407,26 @@ namespace clipvault::core
 		if (rc != SQLITE_DONE)
 			throw std::runtime_error(std::string("favorites recent failed: ") + sqlite3_errmsg(db_));
 		return records;
+	}
+
+	void ClipStore::remove(std::int64_t id)
+	{
+		Transaction transaction(db_);
+
+		// 两条删除必须同进同退，否则会出现「列表里删了、收藏里还在」或者反过来。
+		//
+		// 先删 favorites：这句要用子查询从 clips 那一行取内容来定位，
+		// 顺序反过来的话 clips 行已经没了，子查询返回 NULL，收藏就删不掉
+		execWriteWithId(db_,
+			"DELETE FROM favorites WHERE content = (SELECT content FROM clips WHERE id = ?1)",
+			id, "remove: favorite");
+
+		// 再删 clips 自己
+		execWriteWithId(db_,
+			"DELETE FROM clips WHERE id = ?1",
+			id, "remove: clip");
+
+		// id 不存在时两条都影响 0 行，不抛异常，照常提交
+		transaction.commit();
 	}
 }

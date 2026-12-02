@@ -29,10 +29,27 @@ namespace
 
 int main()
 {
-	SetConsoleOutputCP(CP_UTF8);
+	// 调试开关：true 时新开一个控制台窗口，printf 的日志能看见；
+	// false 时不创建任何控制台。
+	//
+	// 程序链接成 GUI 子系统（CMake 里的 /SUBSYSTEM:WINDOWS + /ENTRY:mainCRTStartup），
+	// 所以 false 下连闪一下黑框都不会有。要调试时把这里改成 true 重新构建即可。
+	constexpr bool kShowConsole = false;
 
-	// 用 main 而不是 WinMain：控制台子系统会保留一个黑框，调试时能往里打日志；
-	// 窗口本身不关心入口函数叫什么名字。
+	if constexpr (kShowConsole)
+	{
+		if (AllocConsole())
+		{
+			SetConsoleOutputCP(CP_UTF8);
+			// 把标准输出重新指向新控制台，否则 printf 没有去处
+			FILE* consoleStream = nullptr;
+			freopen_s(&consoleStream, "CONOUT$", "w", stdout);
+			freopen_s(&consoleStream, "CONOUT$", "w", stderr);
+		}
+	}
+
+	// 用 main 而不是 WinMain：入口函数叫什么不影响窗口逻辑，
+	// 用 main 配合上面的 ENTRY 设置，调试和发布共用同一份代码。
 
 	// ---------- 单实例检查 ----------
 	// 剪贴板是全局资源，两个实例会：各弹一个窗口、各自监听同一次剪贴板变化、

@@ -161,6 +161,9 @@ namespace clipvault::platform::win32
 		// 星标 → 切换收藏，卡片其他区域 → 写回剪贴板
 		bool g_pressedOnStar = false;
 
+		// 这次按下是不是落在垃圾桶上。和星标互斥，判断时优先于星标
+		bool g_pressedOnTrash = false;
+
 		// 列表从内容区顶部往上卷了多少像素。0 表示最上面就是最新的一条。
 		// 用像素而不是「第几条」：滚动可以停在半条卡片上，位置是连续的，
 		// 触摸板的小幅滑动也不会被整数取整吞掉
@@ -459,6 +462,28 @@ namespace clipvault::platform::win32
 			{
 				// 消息处理函数里不能让异常跑出去
 				std::printf("[favorite] toggle failed: %s\n", e.what());
+			}
+		}
+
+		// 删除某一条：clips 和 favorites 里同内容一起删（彻底删除）
+		void removeRow(HWND hwnd, clipvault::core::ClipStore& store, std::size_t index)
+		{
+			if (index >= g_rows.size())
+				return;
+
+			try
+			{
+				store.remove(g_rows[index].id);
+
+				// 列表少了一条，缓存、滚动上限、悬停都要跟着更新
+				rebuildRows(store, hwnd);
+				updateHoverAtCursor(hwnd);
+				InvalidateRect(hwnd, nullptr, FALSE);
+			}
+			catch (const std::exception& e)
+			{
+				// 消息处理函数里不能让异常跑出去
+				std::printf("[remove] failed: %s\n", e.what());
 			}
 		}
 
@@ -964,11 +989,17 @@ namespace clipvault::platform::win32
 				const std::size_t index = hitTestRow(hwnd, GET_Y_LPARAM(lParam));
 
 				g_pressedOnStar = false;
+				g_pressedOnTrash = false;
 				if (index != kNoHover && index < g_rows.size())
 				{
-					RECT star = starRectFor(hwnd, index);
 					POINT pt{ GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
-					if (PtInRect(&star, pt))
+					RECT star = starRectFor(hwnd, index);
+					RECT trash = trashRectFor(hwnd, index);
+
+					// 垃圾桶优先：两个矩形不重叠，但顺序写死更不容易出意外
+					if (PtInRect(&trash, pt))
+						g_pressedOnTrash = true;
+					else if (PtInRect(&star, pt))
 						g_pressedOnStar = true;
 				}
 
@@ -999,7 +1030,12 @@ namespace clipvault::platform::win32
 
 					if (store != nullptr)
 					{
-						if (g_pressedOnStar)
+						if (g_pressedOnTrash)
+						{
+							// 点在垃圾桶上：彻底删除，不写剪贴板
+							removeRow(hwnd, *store, g_pressedIndex);
+						}
+						else if (g_pressedOnStar)
 						{
 							// 点在星标上：只切换收藏，不写剪贴板
 							toggleFavorite(hwnd, *store, g_pressedIndex);
@@ -1024,6 +1060,7 @@ namespace clipvault::platform::win32
 				}
 
 				g_pressedOnStar = false;
+				g_pressedOnTrash = false;
 				if (g_pressedIndex != kNoHover)
 				{
 					g_pressedIndex = kNoHover;

@@ -52,7 +52,7 @@ CI：每次 push 到 main 会在 `windows-latest` 上构建并跑测试。
 
 - **M0 工程基线** ✅ 能编译、能测试、CI 能跑
 - **M1 能日常使用** ✅ 复制 → 热键唤出 → 列表看到 → 点一条写回 → 托盘常驻
-- **M2 好用**（进行中）—— 滚动 ✅、时间小字 ✅、关键词过滤（已砍掉，见 `DECISIONS.md` U7）、收藏（数据层 ✅，视图未做）、星标 ✅、垃圾桶（图标 ✅，动作未接）
+- **M2 好用** ✅ 滚动、时间小字、收藏数据层、星标、垃圾桶；关键词过滤已砍掉；收藏视图未做（见「下一步」）
 - **M3 给别人用** —— 数据库路径、配置持久化、文档、发布
 
 M1 已经能日常用了。M2/M3 是方向，不占当前排期。
@@ -68,33 +68,26 @@ M1 已经能日常用了。M2/M3 是方向，不占当前排期。
 | mainWindow | platform/win32 | 窗口、拖动、圆角、双色背景完成 |
 | clipboardReader | platform/win32 | 监听 + 读取 + 归一化 + 入库完成 |
 | CI | `.github/workflows/ci.yml` | 构建 + 跑测试 |
-| 收藏库 | core | 完成：并进 `ClipStore`，`favorite` / `unfavorite` / `favorites` + 6 个用例；`remove` 只有声明 |
+| 收藏库 | core | 完成：并进 `ClipStore`，`favorite` / `unfavorite` / `favorites` / `remove`，用例在 `tests/test_favorites.cpp` |
 | UI 列表显示 | platform/win32 | 完成：卡片列表、空状态、悬停/按下反馈、双缓冲 |
 | 全局热键 | platform/win32 | 完成：Ctrl+Alt+V 唤出，ESC / 失焦收起 |
 | 托盘图标 | platform/win32 | 完成：右键退出；挂不上时降级为窗口常显 |
 | 单实例 | platform/win32 | 完成：命名互斥体，第二个实例只唤起已有窗口 |
 | 滚动 | platform/win32 | 完成：像素滚动 + 右侧细滚动条（只指示、不可拖），滚轮一格 60px |
 | 时间角标 | core + platform | 完成：`last_used_at` 分档（刚刚 / 分钟 / 小时 / 昨天 / 月日），右侧独立信息列 9px 浅灰 |
-| 动作图标 | platform/win32 | 星标完成（悬停显示、点击切换、实心灰）；垃圾桶只有图标，点击未接线 |
+| 动作图标 | platform/win32 | 星标完成（悬停显示、点击切换、实心灰）；垃圾桶（悬停显示、点击彻底删除） |
 
 ## 下一步
 
-M2 收尾还剩两件事，另有一项留给最后的 UI 微调。
+**M2 已完成**（2026-12-02）。下面记剩余缺口和后续方向。
 
-### 已完成（2026-12-02）
+### 未做完的
 
-- 收藏数据层：`favorite(id)` / `unfavorite(content)` / `favorites()` 全部实现，41 个用例全绿
-- 星标：悬停行显示，点击切换收藏，已收藏画实心灰
-- 垃圾桶：悬停行显示，**动作还没接**（`ClipStore::remove` 尚未实现）
-- 方案 B 定稿：收藏只存 `favorites`，`clips` 是纯临时区，`trimTo` 不豁免（见 `DECISIONS.md` D4）
-
-### 待做
-
-| # | 任务 | 依赖 / 要点 |
+| # | 事项 | 说明 |
 |---|---|---|
-| 1 | 收藏视图 | 切换入口（快捷键或顶部按钮未定）；数据源在 `clips.recent()` 和 `favorites()` 之间切；行要记住来源 |
-| 2 | 删除接线 | 先实现 `ClipStore::remove(id)`，再接垃圾桶的点击 |
-| 3 | UI 微调 | 等整体完成再做，参数集中在 [`UI-PARAMS.md`](UI-PARAMS.md) |
+| 1 | 收藏视图 | M2 按用户判断归档为完成，但收藏视图没做：收藏条目被 trim 后目前在 UI 上不可见，只能从数据层查到。要做时需先定切换入口、数据源、行来源标识 |
+| 2 | UI 微调 | 等整体接近完成时统一做，参数集中在 [`UI-PARAMS.md`](UI-PARAMS.md) |
+| 3 | 时间小字与图标重叠 | 时间右对齐、图标居中，同在信息列里，悬停时会叠在一起，微调时一起处理 |
 
 ### 注意
 
@@ -102,25 +95,18 @@ M2 收尾还剩两件事，另有一项留给最后的 UI 微调。
 - `clips.id` 和 `favorites.id` 各自自增，列表行必须记住来源
 - 删除语义已定为「彻底删除」（clips 行 + favorites 同内容）
 
-### `ClipStore::remove` 的关键 SQL
+### M3 方向
 
-```sql
--- 删除：先删 favorites 同内容，再删 clips。
--- 顺序不能反：clips 行删掉后，子查询就查不到内容了
-DELETE FROM favorites WHERE content = (SELECT content FROM clips WHERE id = ?1);
-DELETE FROM clips WHERE id = ?1;
-```
+- 数据库路径改成 exe 同目录或 `LOCALAPPDATA`（现在相对路径落在工作目录）
+- 托盘图标换成自己的 `.ico`
+- 配置持久化（窗口位置、热键自定义）
+- 发布：CI 产物、README 使用说明
 
-```cpp
-// 事务：BEGIN IMMEDIATE 一开始就拿写锁，避免和别的连接交错。
-// 注意异常路径：只写 BEGIN 不写 ROLLBACK，语句抛出去时事务会一直挂着。
-sqlite3_exec(db_, "BEGIN IMMEDIATE", nullptr, nullptr, nullptr);
-// ... 两条语句都成功 ...
-sqlite3_exec(db_, "COMMIT", nullptr, nullptr, nullptr);
-// 任何一步失败：先 ROLLBACK，再把异常抛出去
-```
+### 当前状态
 
-建议把 `COMMIT` / `ROLLBACK` 包成一个小的 RAII 对象（构造时 `BEGIN`，析构时按是否已提交决定 `COMMIT` / `ROLLBACK`），否则每个抛异常的分支都要记得回滚。
+- `build.bat test` 全绿：45 个用例、101 条断言
+- 程序为 GUI 子系统，启动不弹控制台；调试时把 `main.cpp` 的 `kShowConsole` 改为 `true`
+- SQLite 开了 WAL + `synchronous=NORMAL`，点击收藏 / 删除 / 写回不再因 fsync 卡顿
 
 ### 关键词过滤的去向
 
@@ -137,7 +123,8 @@ M2 的验收标准：日常用起来不用回翻文档，也不会误操作。
 ## 未决问题
 
 - **数据库路径**：已定使用相对路径 `clips.db`（落在工作目录）。正式分发前要改成 exe 同目录（用 `GetModuleFileNameW`）或 `LOCALAPPDATA`
-- **收藏视图**：数据源、切换入口、行来源标识都还没定，详见「下一步」
+- **收藏视图**：尚未实现。收藏条目被 trim 后只在数据层可见，UI 上看不到，详见「下一步」
+- **时间小字与图标重叠**：信息列里时间右对齐、图标居中，悬停时两者会叠在一起
 - **窗口总在最前**（`WS_EX_TOPMOST`）会挡住其他窗口，调试时不方便
 - **预览截断长度**：`kPreviewBytes` 是 300，对中文约 100 字，远超两行能显示的量，多出的部分截进来又被 `DrawTextW` 裁掉
 - **托盘图标还是系统默认**：现在用 `IDI_APPLICATION` 占位，要换成自己的 `.ico`
@@ -159,3 +146,4 @@ M2 的验收标准：日常用起来不用回翻文档，也不会误操作。
 12. 托盘静默失败，`Shell_NotifyIcon(NIM_ADD)` 返回 0 → 用 `icacls <exe>` 看到 `Mandatory Label\Low Mandatory Level`。exe 被打上 Low 完整性标签后，进程也被降级成 Low，UIPI 不允许低完整性进程向 Medium 的任务栏发消息。根因是祖先目录带这个标签并 `(OI)(CI)` 继承下来。修法：`icacls <目录> /setintegritylevel (OI)(CI)Medium /T`，**需要管理员权限**（普通令牌只有 `SeChangeNotifyPrivilege`，没有 `SeRelabelPrivilege`）
 13. 双击后什么都没出现，事件日志里是 `ucrtbased.dll` + 异常 `0x80000003` → 两个实例同时写同一个 `clips.db`，其中一方拿到 `SQLITE_BUSY`，`insert()` 抛的异常在 `WM_CLIPBOARDUPDATE` 里没接住，穿过消息循环直接 `abort()`（Debug CRT 下表现为断点）。修法：命名互斥体限制单实例 + 剪贴板通知的处理链套 try/catch
 14. Windows 11 上托盘 `NIM_ADD` 成功但图标不显示 → 需要在 `NIM_ADD` 之后补 `NIM_SETVERSION`（值 `NOTIFYICON_VERSION_4`）。声明版本后右键消息从 `WM_RBUTTONUP` 变成 `WM_CONTEXTMENU`，两个都要处理
+15. SQLite 的错误大多是静默的（影响 0 行、类型不匹配都不报错）→ 写收藏数据层时反复踩了六个点：`prepare_v2` 返回值判断成 `SQLITE_DONE`（恒真，每次都进错误分支，应为 `SQLITE_OK`）；两条 SQL 拼进一个字符串，只编译第一条；`finalize` 放在 `step` 之前（顺序应为 `bind → step 存 rc → finalize → 判断 rc`）；漏 `bind` 让参数变 NULL，`WHERE id = NULL` 不匹配任何行但仍返回 `SQLITE_DONE`；`WHERE id = ?1` 却绑了文本，转整数失败当 0；多行字符串拼接漏逗号。**结论：测试是唯一可靠的验证手段**

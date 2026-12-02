@@ -24,6 +24,16 @@ SQLite 用 amalgamation，Catch2 用 amalgamated。理由是 clone 即可构建�
 
 `/Zc:__cplusplus` 让 `__cplusplus` 报告真实值（否则永远是 199711）；`/utf-8` 让 MSVC 按 UTF-8 读源码，避免中文注释触发 C4819。
 
+### B5. 链接成 GUI 子系统，控制台按开关分配
+
+`CMakeLists.txt` 给主程序加 `/SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup`：入口仍写 `main()`，但链接成 GUI 程序，启动时系统不分配控制台窗口，连黑框闪一下都不会有。
+
+调试日志由 `src/main.cpp` 的 `kShowConsole` 开关控制：`true` 时 `AllocConsole()` 并 `freopen` 把 `stdout` / `stderr` 指向控制台，`false` 时什么都不做。
+
+理由：开发时想要日志，日常使用时那个黑框很碍事。只在前台 `ShowWindow(SW_HIDE)` 不够——控制台在启动瞬间已经创建，还是会闪；必须从链接子系统上就不分配。
+
+代价：`kShowConsole = false` 时 `printf` 的日志静默丢失。要长期保留日志得改成写文件。
+
 ## 架构
 
 ### A1. core 与 platform 分层
@@ -211,3 +221,20 @@ Windows 上 `long` 是 32 位，跨平台必须用定宽类型。秒级时间戳
 理由：没有托盘就没有任何入口把窗口叫回来，也没有退出入口。隐藏等于让程序失联，用户只能去任务管理器结束进程。
 
 托盘失败的真实场景不是「系统没有任务栏」那种罕见情况，而是**权限不足**：exe 带 Low 完整性标签、或进程被降级运行时，`Shell_NotifyIcon` 会被 UIPI 拦下。
+
+### R8. SQLite 用 WAL + `synchronous = NORMAL`
+
+打开数据库后执行两条 PRAGMA：
+
+```sql
+PRAGMA journal_mode = WAL;
+PRAGMA synchronous = NORMAL;
+```
+
+原来的默认档位（rollback journal + `FULL`）每次事务提交都 `fsync` 等磁盘。收藏、删除、复制入库各触发一次提交，表现为点一下卡一下，而且三种操作卡得一样久。
+
+换成 WAL 后提交只顺序追加到 `-wal` 文件、不重写主库；`NORMAL` 让提交不等待 `fsync`。数据仍然进内核页缓存并由系统定期回写，`-wal` 攒到 1000 页或程序退出时会 checkpoint 合并回主库。
+
+代价：系统断电可能丢最后一个事务（进程崩溃不丢），但数据库不会损坏。对剪贴板记录可以接受。
+
+注意：`clips.db-wal` / `clips.db-shm` 是正常产物，不要手动删 `-wal`。
