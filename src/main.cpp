@@ -1,9 +1,15 @@
 #include "clipvault/platform/win32/mainWindow.hpp"
 #include "clipvault/core/clipStore.hpp"
+#include "clipvault/core/toUtf8.hpp"
 
 #include <cstdio>
+#include <exception>
+#include <memory>
+#include <string>
 
 #include <windows.h>
+#include <objbase.h>   // CoTaskMemFree
+#include <shlobj.h>    // SHGetKnownFolderPath / FOLDERID_LocalAppData
 
 namespace
 {
@@ -24,6 +30,64 @@ namespace
 		ShowWindow(existing, SW_SHOW);
 		SetForegroundWindow(existing);
 		return true;
+	}
+
+	// 数据目录固定为 %LOCALAPPDATA%\ClipVault。
+	// 不放在 exe 旁边：Program Files 下没有写权限（64 位进程也不参与 UAC 虚拟化），
+	// 而用户会把单个 exe 拖到桌面或盘根目录，数据跟着散落。
+	// 失败（极少见）返回空串，调用方会弹框提示。
+	std::wstring resolveDataDirectory()
+	{
+		PWSTR localAppData = nullptr;
+		// KF_FLAG_DEFAULT：目录已存在就直接用，不额外创建
+		if (SHGetKnownFolderPath(FOLDERID_LocalAppData, KF_FLAG_DEFAULT,
+			nullptr, &localAppData) != S_OK)
+		{
+			return {};
+		}
+
+		std::wstring directory(localAppData);
+		// SHGetKnownFolderPath 的内存归 COM 分配器管，必须用 CoTaskMemFree 释放
+		CoTaskMemFree(localAppData);
+
+		directory += L"\\ClipVault";
+		return directory;
+	}
+
+	// LOCALAPPDATA 本身一定存在，所以只需要建最后一层。
+	// 已存在（ERROR_ALREADY_EXISTS）也算成功，不能当失败处理
+	bool ensureDirectory(const std::wstring& directory)
+	{
+		if (CreateDirectoryW(directory.c_str(), nullptr) != 0)
+			return true;
+
+		return GetLastError() == ERROR_ALREADY_EXISTS;
+	}
+
+	// MessageBoxW 要宽字符，而数据库错误消息是 UTF-8（含 sqlite3_errmsg 的原文）。
+	// 只在启动失败这一条路径上用，所以放在 main.cpp 而不是 core
+	std::wstring widen(const std::string& utf8)
+	{
+		if (utf8.empty())
+			return {};
+
+		const int needed = MultiByteToWideChar(
+			CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), nullptr, 0);
+		if (needed <= 0)
+			return {};
+
+		std::wstring wide(static_cast<std::size_t>(needed), L'\0');
+		MultiByteToWideChar(
+			CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()),
+			wide.data(), needed);
+		return wide;
+	}
+
+	// GUI 子系统下没有控制台，启动失败只能靠弹框让用户知道，
+	// 否则现象就是「双击了，什么也没发生」
+	void showStartupError(const std::wstring& message)
+	{
+		MessageBoxW(nullptr, message.c_str(), L"ClipVault", MB_ICONERROR | MB_OK);
 	}
 }
 
@@ -64,8 +128,41 @@ int main()
 	}
 
 	// 拿不到互斥体（极少见）就不做限制，继续跑总比起不来强
-	clipvault::core::ClipStore store("clips.db");
-	clipvault::platform::win32::runMainWindow(store);
+
+	// ---------- 数据目录 ----------
+	// 数据库放 %LOCALAPPDATA%\ClipVault\clips.db，不依赖当前工作目录。
+	// 以前写相对路径 "clips.db"，双击和从资源管理器启动会落在不同的地方。
+	const std::wstring dataDirectory = resolveDataDirectory();
+	if (dataDirectory.empty() || !ensureDirectory(dataDirectory))
+	{
+		showStartupError(L"无法创建数据目录：\n" + dataDirectory +
+			L"\n\n请检查磁盘空间和目录权限。");
+		if (instanceMutex != nullptr)
+			CloseHandle(instanceMutex);
+		return 1;
+	}
+
+	const std::wstring dbPath = dataDirectory + L"\\clips.db";
+	// SQLite 只接受 UTF-8 路径；Windows 的路径是 UTF-16，必须转
+	const std::string dbPathUtf8 = clipvault::core::toUtf8(dbPath);
+
+	// ---------- 打开数据库 ----------
+	// 构造失败会抛异常（目录不可写、磁盘满、文件损坏等），不能让它穿过消息循环，
+	// 否则在 Debug CRT 下表现为 abort()，用户只看到程序一闪而过
+	std::unique_ptr<clipvault::core::ClipStore> store;
+	try
+	{
+		store = std::make_unique<clipvault::core::ClipStore>(dbPathUtf8);
+	}
+	catch (const std::exception& error)
+	{
+		showStartupError(L"无法打开数据库：\n" + dbPath + L"\n\n" + widen(error.what()));
+		if (instanceMutex != nullptr)
+			CloseHandle(instanceMutex);
+		return 1;
+	}
+
+	clipvault::platform::win32::runMainWindow(*store);
 
 	if (instanceMutex != nullptr)
 		CloseHandle(instanceMutex);

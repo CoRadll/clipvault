@@ -34,6 +34,22 @@ SQLite 用 amalgamation，Catch2 用 amalgamated。理由是 clone 即可构建�
 
 代价：`kShowConsole = false` 时 `printf` 的日志静默丢失。要长期保留日志得改成写文件。
 
+### B6. Release 用 `/MT` 静态链接 CRT
+
+发布形态是 zip，不带安装器，无法保证用户机器上装了 VC++ 运行库。`/MD` 的 Release 版依赖 `vcruntime140.dll` / `msvcp140.dll`，缺了就是「找不到 VCRUNTIME140.dll」，普通用户不会修。`/MT` 把 CRT 编进 exe，依赖表只剩 `kernel32` / `user32` / `gdi32` / `shell32` 这些系统 DLL。
+
+代价：exe 大约 +1~2 MB；CRT 的安全更新要跟版本重新发布。项目是单 exe、没有跨模块传内存的场景，不受「每个模块一份 CRT 堆」的影响。
+
+配置：`CMakeLists.txt` 里设 `CMAKE_MSVC_RUNTIME_LIBRARY = MultiThreaded$<$<CONFIG:Debug>:Debug>`。
+
+### B7. 发布形态：手动打 zip，发 GitHub Release
+
+不提供安装器。zip 里有一个顶层目录，解压后是 `clipvault-<版本>-win64/`，里面只有 `clipvault.exe`、`README.txt`、`LICENSE`。`clips.db` 和 `config.ini` 是运行时产物，不进 zip。
+
+理由：发布频率低，手动打包几分钟，不值得为一次性流程配一套 CI 发布流水线（tag 触发、artifact 上传、权限配置）。CI 继续只做「构建 + 跑测试」。
+
+代价：每次发布要在本机切 Release 构建一次再手动上传；漏文件的唯一防线是提交前的检查清单。
+
 ## 架构
 
 ### A1. core 与 platform 分层
@@ -59,6 +75,29 @@ SQLite 用 amalgamation，Catch2 用 amalgamated。理由是 clone 即可构建�
 ### A6. 不用单例
 
 store 天生可能多个（clips / favorites / 测试用的内存库），单例会挡路；且单例隐藏依赖、难以替换。方案：`main` 创建、传引用、挂窗口 `GWLP_USERDATA`。
+
+### A7. 主窗口内切视图，不新建窗口
+
+收藏视图和设置面板都在主窗口里切（`g_currentView`：列表 / 收藏 / 设置），`WM_PAINT` 和鼠标命中按视图分流。
+
+理由：现有窗口是无边框自绘，再开窗口要处理第二个窗口的消息分流、焦点，还要和「失焦收起」的规则打架；窗口本身只有 280×320，设置面板在这个尺寸内放得下。
+
+代价：`mainWindow.cpp` 继续变大，视图相关逻辑集中在一个文件里。
+
+### A8. `core` 兼作通用逻辑层，暂不拆出 `common`
+
+原始规划是 `core` 放依赖 SQLite 的存储代码，`common` 放无依赖的纯逻辑。实际演进中 `core` 同时装了两类：`clipStore`（依赖 SQLite）和 `textNormalize` / `textPreview` / `timeFormat`（无依赖），`clipvault_core` 也 `PUBLIC` 链接 `third_party_sqlite3`。
+
+决定：不拆。当前是单 exe + 单测试目标，任何链 `core` 的地方本来就需要 SQLite，拆出去没有实际收益；目录改名虽小，但 M0–M2 已完成，改名要连带改 CMake、include 路径、CI 和文档，对这个规模的项目属于尾大不掉。
+
+代价：`core` 名字与内容不完全对得上；纯逻辑模块被迫和 SQLite 绑在同一个静态库里。
+
+拆分触发条件（出现任一才做）：
+
+- 出现第二个使用方（shotmark / recorder 等）要复用文本处理但不想拖 SQLite
+- 需要脱离 SQLite 单独测试纯逻辑模块，且链接 SQLite 开始拖慢构建或引入平台差异
+
+新增的纯逻辑函数（如 `toUtf8`）一律进 `core`，不新建 `common`。
 
 ## 数据设计
 
@@ -89,6 +128,28 @@ store 天生可能多个（clips / favorites / 测试用的内存库），单例
 ### D5. 时间戳用 Unix 毫秒，类型 `std::int64_t`
 
 Windows 上 `long` 是 32 位，跨平台必须用定宽类型。秒级时间戳的 2038 问题在毫秒精度下会更早出现。
+
+### D6. 数据库固定放 `%LOCALAPPDATA%\ClipVault\`
+
+不跟 exe 走。理由三条：
+
+1. exe 同目录方案在 `Program Files` 下没有写权限，且 64 位进程不参与 UAC 虚拟化，SQLite 连 journal 文件都建不出来
+2. 用户会把单个 exe 拖到桌面或盘根目录，数据跟着散落；移动 exe 后数据还会「消失」（新位置新建空库）
+3. 剪贴板内容是明文，放用户目录比放桌面更符合隐私预期
+
+代价：拷走 exe 不带数据；换机器要手动拷 `%LOCALAPPDATA%\ClipVault\`。
+
+不做便携开关（exe 旁放标记文件切回同目录）：两条路径会让用户困惑「我的数据在哪」，收益只对少数折腾党成立。
+
+旧库（工作目录或 `build/debug` 下的 `clips.db`）不迁移，M3 起以新库为准。
+
+### D7. 配置是独立的 `config.ini`，不是 JSON，也不进数据库
+
+`%LOCALAPPDATA%\ClipVault\config.ini`，用 `GetPrivateProfileStringW` / `WritePrivateProfileStringW` 读写，零依赖。内容只有窗口位置和热键。
+
+理由：配置是给人看的、可以手改的；和 `clips.db` 分开，删 ini 重置界面、删 db 清空历史互不牵连；JSON 要 vendor 解析器，对一个只有几个键的配置不划算。
+
+代价：Windows API 写出来是 UTF-16 LE 带 BOM，且 INI 不支持嵌套。真需要嵌套时换格式的代价小于数据库迁移。
 
 ## 界面
 
@@ -162,6 +223,16 @@ Windows 上 `long` 是 32 位，跨平台必须用定宽类型。秒级时间戳
 理由：UI 微调预计放在项目收尾阶段，届时可能是一个全新的会话。参数散落在代码注释里，新会话要读整个文件才能找全；一张表按常量名索引，能直接定位。
 
 维护约定：改了参数就同步这张表。表里同时记「推导关系」和「微调时的坑」——比如文本区宽度不是独立常量，改窗口宽度会连带改变它。
+
+### U9. 热键在 UI 里改，形态是修饰键开关 + 主键网格
+
+设置面板里不做「按键录制」，用鼠标点选：Ctrl / Shift / Alt / Win 四个开关（最多勾两个）+ 一张主键网格（A–Z、0–9、F1–F12、方向键等可注册的键），当前组合实时显示。
+
+理由：全局热键能用的键是有限集合，画整张键盘没有意义，280px 窗口也放不下；点选比录制更容易发现「能选什么」。
+
+「最多两个修饰键」只是 UI 约束，不是 `RegisterHotKey` 的限制：手改 `config.ini` 写三个修饰键照样能注册。
+
+代价：比录制多约 100 行绘制与命中代码。
 
 ## 运行时行为
 
@@ -238,3 +309,9 @@ PRAGMA synchronous = NORMAL;
 代价：系统断电可能丢最后一个事务（进程崩溃不丢），但数据库不会损坏。对剪贴板记录可以接受。
 
 注意：`clips.db-wal` / `clips.db-shm` 是正常产物，不要手动删 `-wal`。
+
+### R9. 托盘菜单提供「打开数据目录」和「打开设置文件」
+
+数据搬进 `%LOCALAPPDATA%` 后，「用户找不到文件」成了新问题。托盘右键菜单加两项：用 `ShellExecuteW(L"explorer", 路径)` 打开数据目录，用 `notepad` 打开 `config.ini`。
+
+不做首次启动弹窗——第一次用就被教育，体验差。README 里也会写明数据位置。

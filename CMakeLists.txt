@@ -14,6 +14,7 @@ add_library(clipvault_core STATIC
 	src/core/textNormalize.cpp
 	src/core/textPreview.cpp
 	src/core/timeFormat.cpp
+	src/core/toUtf8.cpp
 	src/core/clipStore.cpp)
 target_include_directories(clipvault_core PUBLIC include)
 target_link_libraries(clipvault_core PUBLIC third_party_sqlite3)
@@ -50,6 +51,7 @@ add_executable(clipvault_tests
 	tests/test_textPreview.cpp
 	tests/test_timeFormat.cpp
 	tests/test_clipStore.cpp
+	tests/test_toUtf8.cpp
 	tests/test_favorites.cpp)
 target_include_directories(clipvault_tests PRIVATE external/catch2)
 target_link_libraries(clipvault_tests PRIVATE clipvault_core)
