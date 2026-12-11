@@ -1,8 +1,10 @@
 #include "clipvault/platform/win32/mainWindow.hpp"
 #include "clipvault/platform/win32/clipboardReader.hpp"
 #include "clipvault/platform/win32/clipboardWriter.hpp"   // writeClipboardText：点击写回
+#include "clipvault/platform/win32/config.hpp"            // loadConfig / saveConfig
 #include "clipvault/platform/win32/trayIcon.hpp"         // 托盘图标 + kTrayMessage
 #include "clipvault/core/clipStore.hpp"
+#include "clipvault/core/hotkey.hpp"         // parseHotkey：配置里的组合键 → MOD_* + VK
 #include "clipvault/core/textPreview.hpp"   // preparePreview：显示前的去首部空白 + 截断
 #include "clipvault/core/timeFormat.hpp"    // formatRelativeTime：条目角标的相对时间
 
@@ -29,6 +31,14 @@ namespace clipvault::platform::win32
 	{
 		// 类名定义在头文件里（单实例检查也要用它找窗口），这里只是取个短名字
 		constexpr const wchar_t* kClassName = kWindowClassName;
+
+		// 配置文件完整路径。runMainWindow 开头设置，WM_DESTROY 里保存窗口位置时用
+		std::wstring g_configPath;
+
+		// 当前生效的热键字符串。M3-2 只读不写，退出保存时原样写回，
+		// 这样不会把用户手改的热键覆盖成默认值
+		std::wstring g_hotkeyMods = L"Ctrl+Alt";
+		std::wstring g_hotkeyKey = L"V";
 		constexpr int kWindowWidth = 280;
 		constexpr int kWindowHeight = 320;
 
@@ -177,11 +187,8 @@ namespace clipvault::platform::win32
 		// 鼠标移出窗口后高亮会一直挂着
 		bool g_mouseTracking = false;
 
-		// 唤出热键：Ctrl+Alt+V。
-		// RegisterHotKey 用 (修饰键, 虚拟键) 两个参数描述组合键
-		constexpr int  kHotkeyId = 1;
-		constexpr UINT kHotkeyMods = MOD_CONTROL | MOD_ALT;
-		constexpr UINT kHotkeyKey = 'V';
+		// 唤出热键的注册 id。组合键本身从 config.ini 读，见 runMainWindow
+		constexpr int kHotkeyId = 1;
 
 		// 托盘图标是否挂成功。
 		// 这个标志决定了窗口能不能隐藏：没有托盘，用户就没有任何入口把窗口叫回来，
@@ -574,6 +581,23 @@ namespace clipvault::platform::win32
 				}
 				g_font = nullptr;
 				g_fontOwned = false;
+
+				// 保存窗口位置。GetWindowRect 拿到的是屏幕坐标，
+				// 和启动时 CreateWindowExW 的 x / y 语义一致
+				if (!g_configPath.empty())
+				{
+					RECT rect{};
+					GetWindowRect(hwnd, &rect);
+
+					AppConfig saved;
+					saved.windowX = rect.left;
+					saved.windowY = rect.top;
+					saved.hotkeyMods = g_hotkeyMods;
+					saved.hotkeyKey = g_hotkeyKey;
+					if (!saveConfig(g_configPath, saved))
+						std::printf("[config] save failed\n");
+				}
+
 				PostQuitMessage(0);
 				return 0;
 
@@ -1140,8 +1164,15 @@ namespace clipvault::platform::win32
 		}
 	}
 
-	void runMainWindow(clipvault::core::ClipStore& store)
+	void runMainWindow(clipvault::core::ClipStore& store, const std::wstring& configPath)
 	{
+		g_configPath = configPath;
+
+		// 读配置：窗口位置和热键都在这里取，后面创建窗口、注册热键都用它
+		const AppConfig config = loadConfig(configPath);
+		g_hotkeyMods = config.hotkeyMods;
+		g_hotkeyKey = config.hotkeyKey;
+
 		// 取当前进程实例句柄，注册窗口类和创建窗口都要它
 		HINSTANCE instance = GetModuleHandleW(nullptr);
 
@@ -1162,8 +1193,22 @@ namespace clipvault::platform::win32
 		}
 
 		// ---------- 第二步：创建窗口 ----------
-		const int x = (GetSystemMetrics(SM_CXSCREEN) - kWindowWidth) / 2;
-		const int y = (GetSystemMetrics(SM_CYSCREEN) - kWindowHeight) / 2;
+		// 有保存过的位置就用它，没有就居中
+		int x = (GetSystemMetrics(SM_CXSCREEN) - kWindowWidth) / 2;
+		int y = (GetSystemMetrics(SM_CYSCREEN) - kWindowHeight) / 2;
+		if (config.windowX >= 0 && config.windowY >= 0)
+		{
+			x = config.windowX;
+			y = config.windowY;
+
+			// 显示器拔插后保存的坐标可能落在屏幕外，夹回主屏工作区
+			RECT work{};
+			SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+			if (x < work.left) x = work.left;
+			if (y < work.top) y = work.top;
+			if (x + kWindowWidth > work.right) x = work.right - kWindowWidth;
+			if (y + kWindowHeight > work.bottom) y = work.bottom - kWindowHeight;
+		}
 
 		HWND hwnd = CreateWindowExW(
 			WS_EX_TOPMOST,      // 扩展样式：总在最前
@@ -1255,8 +1300,29 @@ namespace clipvault::platform::win32
 		// ---------- 注册全局热键 ----------
 		// 失败通常是这个组合键已经被别的程序占了，值得提示一句。
 		// 失败也不致命：窗口这时仍然是显示状态，靠托盘也能操作
-		if (!RegisterHotKey(hwnd, kHotkeyId, kHotkeyMods, kHotkeyKey))
-			std::printf("[hotkey] register failed\n");
+		const clipvault::core::Hotkey hotkey =
+			clipvault::core::parseHotkey(g_hotkeyMods, g_hotkeyKey);
+		if (!RegisterHotKey(hwnd, kHotkeyId, hotkey.mods, hotkey.key))
+		{
+			// 配置里的组合被占了就退回默认 Ctrl+Alt+V；默认也被占才提示用户
+			const bool fallbackOk =
+				(hotkey.mods != clipvault::core::kDefaultMods ||
+				 hotkey.key != clipvault::core::kDefaultKey) &&
+				RegisterHotKey(hwnd, kHotkeyId,
+					clipvault::core::kDefaultMods, clipvault::core::kDefaultKey) != 0;
+
+			if (fallbackOk)
+			{
+				std::printf("[hotkey] fallback to Ctrl+Alt+V\n");
+			}
+			else
+			{
+				// 没有别的入口让用户知道，只能弹框
+				MessageBoxW(hwnd,
+					L"热键注册失败，可能已被其他程序占用。\n请修改 config.ini 后重启。",
+					L"ClipVault", MB_ICONWARNING | MB_OK);
+			}
+		}
 
 		// ---------- 显示窗口 ----------
 		// 有托盘才敢一开始就藏起来：用户按热键或者点托盘图标都能叫出来。

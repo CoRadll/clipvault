@@ -1,5 +1,7 @@
 #pragma once
 
+#include <string>
+
 namespace clipvault::core
 {
 	class ClipStore;
@@ -11,6 +13,7 @@ namespace clipvault::platform::win32
 	inline constexpr wchar_t kWindowClassName[] = L"ClipVaultMainWindow";
 
 	// 创建主窗口并进入消息循环。
+	// configPath 指向 config.ini：启动时读窗口位置和热键，退出时写回窗口位置。
 	// 该函数会阻塞，直到窗口关闭；调用方收到返回即可退出进程。
-	void runMainWindow(clipvault::core::ClipStore& store);
+	void runMainWindow(clipvault::core::ClipStore& store, const std::wstring& configPath);
 }

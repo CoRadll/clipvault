@@ -64,7 +64,7 @@ M3 分八块，按顺序做：
 | M3-1 | 存储路径 | — | 数据库改到 `%LOCALAPPDATA%\ClipVault\clips.db`：目录创建、路径 UTF-16→UTF-8、启动写权限自检并弹框 |
 | M3-2 | 配置持久化 | M3-1 | 新增 `config.ini`（窗口位置、热键），托盘菜单加「打开数据目录」「打开设置文件」 |
 | M3-3 | 视图框架 | M3-2 | 主窗口内视图切换（列表 / 收藏 / 设置），绘制与鼠标命中按视图分流 |
-| M3-4 | 设置面板 + 热键 | M3-3 | 4 个修饰键开关（最多两个）+ 主键网格；先注册新 id，成功才注销旧 id，失败保留旧值 |
+| M3-4 | 设置面板 + 热键 | M3-3 | 4 个修饰键开关（最多两个）+ 主键网格；先注册新 id，成功才注销旧 id，失败保留旧值；含「打开数据目录」「打开设置文件」入口 |
 | M3-5 | 收藏视图 | M3-3 | 切换入口、`favorites()` 数据源、行来源标识、取消收藏与删除语义对齐 |
 | M3-6 | 图标资源 | — | 多尺寸 `.ico` + `.rc`，窗口 / 托盘 / 任务栏图标，`VS_VERSION_INFO` |
 | M3-7 | UI 微调 | M3-5、M3-6 | 时间小字与图标重叠、`kPreviewBytes` 冗余截断、同步 `UI-PARAMS.md` |
@@ -93,10 +93,13 @@ M3 分八块，按顺序做：
 | 动作图标 | platform/win32 | 星标完成（悬停显示、点击切换、实心灰）；垃圾桶（悬停显示、点击彻底删除） |
 | toUtf8 | core | 完成，8 个用例（UTF-16 码元 → 码点 → UTF-8 字节；含代理对、两种孤立代理、高代理后跟普通字符） |
 | 数据目录 | platform/win32（`main.cpp`） | 完成：`%LOCALAPPDATA%\ClipVault\clips.db`，目录创建、UTF-16→UTF-8、打开失败弹 `MessageBoxW` |
+| config | platform/win32 | 完成：`config.ini` 读写，缺字段回退默认；文件不存在时启动生成一份默认配置 |
+| hotkey | core | 完成，11 个用例：配置字符串 ↔ `MOD_*` + VK，含大小写/空格、F1–F12、数字键、非法输入回退 |
+| 窗口位置 | platform/win32 | 完成：启动从配置恢复、越界夹回主屏工作区、退出时保存 |
 
 ## 下一步
 
-M3-1 已完成（2026-12-09），下一步是 M3-2 配置持久化。M2 遗留的三件事已并入 M3：收藏视图 → M3-5，UI 微调与时间角标重叠 → M3-7。
+M3-2 已完成（2026-12-12），下一步是 M3-3 视图框架。M2 遗留的三件事已并入 M3：收藏视图 → M3-5，UI 微调与时间角标重叠 → M3-7。
 
 ### 每块完成后的动作
 
@@ -115,8 +118,9 @@ M3-1 已完成（2026-12-09），下一步是 M3-2 配置持久化。M2 遗留�
 
 ### 当前状态
 
-- `build.bat test` 全绿：53 个用例、109 条断言
-- 数据库固定在 `%LOCALAPPDATA%\ClipVault\clips.db`；旧库（`build/debug/clips.db`）不迁移
+- `build.bat test` 全绿：64 个用例、131 条断言
+- 数据库固定在 `%LOCALAPPDATA%\ClipVault\clips.db`；配置在同一目录的 `config.ini`
+- 热键从 `config.ini` 读，注册失败回退 `Ctrl+Alt+V`，默认也被占用时弹框提示
 - 程序为 GUI 子系统，启动不弹控制台；调试时把 `main.cpp` 的 `kShowConsole` 改为 `true`
 - SQLite 开了 WAL + `synchronous=NORMAL`，点击收藏 / 删除 / 写回不再因 fsync 卡顿
 
@@ -139,6 +143,7 @@ M2 的验收标准：日常用起来不用回翻文档，也不会误操作。
 - **预览截断长度**：`kPreviewBytes` 是 300，对中文约 100 字，远超两行能显示的量 —— M3-7 处理
 - **时间小字与图标重叠**：信息列里时间右对齐、图标居中，悬停时两者会叠在一起 —— M3-7 处理
 - **托盘图标还是系统默认**：现在用 `IDI_APPLICATION` 占位 —— M3-6 处理
+- **`config.ini` 编码**：程序写出的是 UTF-16 LE 带 BOM。Win32 profile API 不认 UTF-8 BOM，用户用会转成 UTF-8 的编辑器手改后，配置会全部读不到、回退默认 —— 见踩坑 18
 
 ## 踩过的坑
 
@@ -159,3 +164,4 @@ M2 的验收标准：日常用起来不用回翻文档，也不会误操作。
 15. SQLite 的错误大多是静默的（影响 0 行、类型不匹配都不报错）→ 写收藏数据层时反复踩了六个点：`prepare_v2` 返回值判断成 `SQLITE_DONE`（恒真，每次都进错误分支，应为 `SQLITE_OK`）；两条 SQL 拼进一个字符串，只编译第一条；`finalize` 放在 `step` 之前（顺序应为 `bind → step 存 rc → finalize → 判断 rc`）；漏 `bind` 让参数变 NULL，`WHERE id = NULL` 不匹配任何行但仍返回 `SQLITE_DONE`；`WHERE id = ?1` 却绑了文本，转整数失败当 0；多行字符串拼接漏逗号。**结论：测试是唯一可靠的验证手段**
 16. 删除的顺序不能反 → `remove(id)` 里必须**先删 `favorites`、再删 `clips`**：第一条用子查询从 `clips` 取内容来定位收藏行，顺序反了 `clips` 行已删、子查询返回 NULL，收藏就删不掉
 17. 去掉控制台窗口不能只靠 `ShowWindow(SW_HIDE)` → 那只能隐藏已创建的窗口，启动瞬间仍会闪。要从链接子系统上就不分配：`CMakeLists` 加 `/SUBSYSTEM:WINDOWS`，**同时必须加 `/ENTRY:mainCRTStartup`**，否则链接器期望 `WinMain` 而找不到入口
+18. 手改 `config.ini` 后配置不生效 → 编辑器把文件存成了 UTF-8 with BOM（`EF BB BF`）。Win32 profile API 不认 BOM，把 BOM 当成段名的第一个字符，`[window]` 匹配不上，所有字段静默回退默认。**现象是「改了配置、重启、毫无变化」，不报错**。验证方法：`[System.IO.File]::ReadAllBytes($cfg)[0..2]` 看是否 `EF BB BF`。规避：用程序自己生成的文件（UTF-16 LE），用手写 UTF-8 的编辑器（VS Code 等）编辑时选「另存为 UTF-16 LE」

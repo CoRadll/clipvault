@@ -1,4 +1,5 @@
 #include "clipvault/platform/win32/mainWindow.hpp"
+#include "clipvault/platform/win32/config.hpp"   // loadConfig / saveConfig / AppConfig
 #include "clipvault/core/clipStore.hpp"
 #include "clipvault/core/toUtf8.hpp"
 
@@ -143,6 +144,7 @@ int main()
 	}
 
 	const std::wstring dbPath = dataDirectory + L"\\clips.db";
+	const std::wstring configPath = dataDirectory + L"\\config.ini";
 	// SQLite 只接受 UTF-8 路径；Windows 的路径是 UTF-16，必须转
 	const std::string dbPathUtf8 = clipvault::core::toUtf8(dbPath);
 
@@ -162,7 +164,17 @@ int main()
 		return 1;
 	}
 
-	clipvault::platform::win32::runMainWindow(*store);
+	// 配置文件不存在就先生成一份默认的，用户随时能看到并手改
+	if (GetFileAttributesW(configPath.c_str()) == INVALID_FILE_ATTRIBUTES)
+	{
+		if (!clipvault::platform::win32::saveConfig(
+			configPath, clipvault::platform::win32::AppConfig{}))
+		{
+			std::printf("[config] create default failed\n");
+		}
+	}
+
+	clipvault::platform::win32::runMainWindow(*store, configPath);
 
 	if (instanceMutex != nullptr)
 		CloseHandle(instanceMutex);

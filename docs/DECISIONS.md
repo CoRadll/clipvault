@@ -310,8 +310,10 @@ PRAGMA synchronous = NORMAL;
 
 注意：`clips.db-wal` / `clips.db-shm` 是正常产物，不要手动删 `-wal`。
 
-### R9. 托盘菜单提供「打开数据目录」和「打开设置文件」
+### R9. 数据目录与配置文件的入口放进设置视图，不放托盘菜单
 
-数据搬进 `%LOCALAPPDATA%` 后，「用户找不到文件」成了新问题。托盘右键菜单加两项：用 `ShellExecuteW(L"explorer", 路径)` 打开数据目录，用 `notepad` 打开 `config.ini`。
+托盘右键只保留「退出」——轻量工具不需要为两个低频操作维护菜单项。
 
-不做首次启动弹窗——第一次用就被教育，体验差。README 里也会写明数据位置。
+入口挪到 M3-4 的设置视图：「打开数据目录」（`ShellExecuteW(L"explorer", 路径)`）和「打开设置文件」（`notepad` 打开 `config.ini`，不存在则先生成默认）。
+
+不做首次启动弹窗——第一次用就被教育，体验差。README 里写明数据位置。

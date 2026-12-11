@@ -15,6 +15,7 @@ add_library(clipvault_core STATIC
 	src/core/textPreview.cpp
 	src/core/timeFormat.cpp
 	src/core/toUtf8.cpp
+	src/core/hotkey.cpp
 	src/core/clipStore.cpp)
 target_include_directories(clipvault_core PUBLIC include)
 target_link_libraries(clipvault_core PUBLIC third_party_sqlite3)
@@ -26,6 +27,7 @@ endif()
 add_executable(clipvault
 	src/main.cpp
 	src/platform/win32/mainWindow.cpp
+	src/platform/win32/config.cpp
 	src/platform/win32/clipboardReader.cpp
 	src/platform/win32/clipboardWriter.cpp
 	src/platform/win32/trayIcon.cpp)
@@ -52,6 +54,7 @@ add_executable(clipvault_tests
 	tests/test_timeFormat.cpp
 	tests/test_clipStore.cpp
 	tests/test_toUtf8.cpp
+	tests/test_hotkey.cpp
 	tests/test_favorites.cpp)
 target_include_directories(clipvault_tests PRIVATE external/catch2)
 target_link_libraries(clipvault_tests PRIVATE clipvault_core)
