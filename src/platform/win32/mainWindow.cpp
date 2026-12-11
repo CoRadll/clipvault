@@ -50,7 +50,14 @@ namespace clipvault::platform::win32
 
 		// 顶部这一段可以按住拖动窗口。
 		// 它只存在于命中测试里，外观上看不出任何"标题栏"的分界。
-		constexpr int kDragBarHeight = 32;
+		constexpr int kDragBarHeight = 24;
+
+		// 顶部视图切换栏：放在拖动区下面、内容区上面。
+		// 按钮只包住文字加一点边距，不铺满整行；顺序必须和 View 枚举一致
+		constexpr int kTabBarHeight = 24;
+		constexpr int kTabCount = 3;
+		constexpr int kTabPaddingX = 10;   // 按钮文字左右各留的边
+		constexpr int kTabMinWidth = 40;   // 文字测量失败时的兜底宽度
 
 		// 窗口底色：淡蓝。整个窗口就铺这一层，没有内层主框了
 		constexpr COLORREF kOuterColor = RGB(208, 228, 246);
@@ -183,6 +190,19 @@ namespace clipvault::platform::win32
 		// 不攒零头的话这些增量会反复取整成 0，轻扫就没反应
 		int g_scrollRemainderPx = 0;
 
+		// 当前显示的视图。顺序必须和顶部 tab 一致：0=列表、1=收藏、2=设置。
+		// 收藏和设置先占位，内容分别在 M3-5 / M3-4 填
+		enum class View
+		{
+			List,
+			Favorites,
+			Settings,
+		};
+		View g_currentView = View::List;
+
+		// 鼠标按下时落在第几个 tab 上；-1 表示没按在 tab 上
+		int g_pressedTab = -1;
+
 		// 是否已向系统登记"鼠标离开"通知。不登记的话收不到 WM_MOUSELEAVE，
 		// 鼠标移出窗口后高亮会一直挂着
 		bool g_mouseTracking = false;
@@ -229,7 +249,7 @@ namespace clipvault::platform::win32
 		{
 			RECT client{};
 			GetClientRect(hwnd, &client);
-			top = kMargin + kDragBarHeight;
+			top = kMargin + kDragBarHeight + kTabBarHeight;
 			bottom = client.bottom - kMargin - kContentPadding;
 		}
 
@@ -509,6 +529,143 @@ namespace clipvault::platform::win32
 			return true;
 		}
 
+		// ---------- 视图切换 ----------
+
+		// 第 index 个按钮的标题。顺序必须和 View 枚举一致
+		const wchar_t* tabTitle(int index)
+		{
+			static const wchar_t* const kTitles[kTabCount] = { L"列表", L"收藏", L"设置" };
+			return kTitles[index];
+		}
+
+		// 第 index 个 tab 的矩形。
+		// 按钮宽度 = 文字宽度 + 左右边距，不铺满整行；三个按钮在内容区里居中排列
+		RECT tabRectFor(HWND hwnd, int index)
+		{
+			int widths[kTabCount]{};
+			int totalWidth = 0;
+
+			HDC dc = GetDC(hwnd);
+			HFONT oldFont = nullptr;
+			if (dc != nullptr)
+				oldFont = static_cast<HFONT>(SelectObject(dc, g_font));
+
+			for (int i = 0; i < kTabCount; ++i)
+			{
+				SIZE textSize{};
+				if (dc != nullptr)
+				{
+					const wchar_t* title = tabTitle(i);
+					GetTextExtentPoint32W(dc, title, lstrlenW(title), &textSize);
+				}
+
+				int width = textSize.cx + kTabPaddingX * 2;
+				if (width < kTabMinWidth)
+					width = kTabMinWidth;
+
+				widths[i] = width;
+				totalWidth += width;
+			}
+
+			if (dc != nullptr)
+			{
+				SelectObject(dc, oldFont);
+				ReleaseDC(hwnd, dc);
+			}
+
+			RECT client{};
+			GetClientRect(hwnd, &client);
+			const int contentLeft = kMargin + kContentPadding;
+			const int contentRight = client.right - kMargin - kContentPadding;
+			const int left = contentLeft + (contentRight - contentLeft - totalWidth) / 2;
+
+			int x = left;
+			for (int i = 0; i < index; ++i)
+				x += widths[i];
+
+			RECT r{};
+			r.left = x;
+			r.right = x + widths[index];
+			r.top = kMargin + kDragBarHeight;
+			r.bottom = r.top + kTabBarHeight;
+			return r;
+		}
+
+		// 画顶部切换栏。选中的 tab 用正文色 + 下方短横线，未选中用浅灰
+		void paintTabBar(HDC hdc, HWND hwnd)
+		{
+			HFONT oldFont = static_cast<HFONT>(SelectObject(hdc, g_font));
+			SetBkMode(hdc, TRANSPARENT);
+
+			for (int i = 0; i < kTabCount; ++i)
+			{
+				RECT tab = tabRectFor(hwnd, i);
+				const bool selected = (static_cast<int>(g_currentView) == i);
+
+				SetTextColor(hdc, selected ? kTextColor : kHintColor);
+				DrawTextW(hdc, tabTitle(i), -1, &tab,
+					DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+				if (selected)
+				{
+					const int lineWidth = 18;
+					const int cx = (tab.left + tab.right) / 2;
+
+					RECT line{};
+					line.left = cx - lineWidth / 2;
+					line.right = cx + lineWidth / 2;
+					line.top = tab.bottom - 3;
+					line.bottom = tab.bottom - 1;
+
+					HBRUSH brush = CreateSolidBrush(kTextColor);
+					FillRect(hdc, &line, brush);
+					DeleteObject(brush);
+				}
+			}
+
+			SelectObject(hdc, oldFont);
+		}
+
+		// 空视图的占位文字，和列表的空状态同一种风格
+		void paintPlaceholder(HDC hdc, HWND hwnd, const wchar_t* text)
+		{
+			int top = 0;
+			int bottom = 0;
+			contentBounds(hwnd, top, bottom);
+
+			int left = 0;
+			int right = 0;
+			contentX(hwnd, left, right);
+
+			HFONT oldFont = static_cast<HFONT>(SelectObject(hdc, g_font));
+			SetBkMode(hdc, TRANSPARENT);
+			SetTextColor(hdc, kHintColor);
+
+			RECT area{ left, top, right, bottom };
+			DrawTextW(hdc, text, -1, &area,
+				DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+			SelectObject(hdc, oldFont);
+		}
+
+		// 切换视图。滚动和悬停一律重置 —— 三个视图共用一份滚动偏移，
+		// 各记各的收益不大，重置实现简单、行为好预期
+		void switchView(HWND hwnd, View view)
+		{
+			if (g_currentView == view)
+				return;
+
+			g_currentView = view;
+			g_scrollOffsetPx = 0;
+			g_scrollRemainderPx = 0;
+			g_hoverIndex = kNoHover;
+			g_pressedIndex = kNoHover;
+			g_pressedOnStar = false;
+			g_pressedOnTrash = false;
+
+			InvalidateRect(hwnd, nullptr, FALSE);
+		}
+
 		// 重建列表缓存。只在三处调用：窗口起来时一次、每次剪贴板入库后一次、
 		// 热键唤出时一次。hwnd 只用来量客户区高度（滚动上限依赖窗口尺寸）
 		void rebuildRows(clipvault::core::ClipStore& store, HWND hwnd)
@@ -662,6 +819,9 @@ namespace clipvault::platform::win32
 					if (store != nullptr)
 						rebuildRows(*store, hwnd);
 
+					// 唤出是"找东西"，总是回到列表，不保留上次停留的视图
+					switchView(hwnd, View::List);
+
 					ShowWindow(hwnd, SW_SHOW);
 					// 只是 ShowWindow 的话，窗口可能出现在别的窗口下面
 					// 或者拿不到输入焦点，热键唤出的窗口必须能被直接操作
@@ -720,6 +880,24 @@ namespace clipvault::platform::win32
 				FillRect(hdc, &clientRect, outerBrush);
 				DeleteObject(outerBrush);
 
+				// ---------- 顶部切换栏 ----------
+				paintTabBar(hdc, hwnd);
+
+				// 收藏 / 设置先占位，内容分别在 M3-5 / M3-4 填。
+				// 占位视图直接贴屏返回，不走下面的列表绘制
+				if (g_currentView != View::List)
+				{
+					paintPlaceholder(hdc, hwnd,
+						g_currentView == View::Favorites ? L"暂无收藏" : L"设置");
+
+					BitBlt(screenDc, 0, 0, clientRect.right, clientRect.bottom, hdc, 0, 0, SRCCOPY);
+					SelectObject(hdc, oldBackBuffer);
+					DeleteObject(backBuffer);
+					DeleteDC(hdc);
+					EndPaint(hwnd, &ps);
+					return 0;
+				}
+
 				// ---------- 列表 ----------
 				// 文字背景设为透明，否则每行会带一块矩形背景色，
 				// 把卡片和圆角处露出的淡蓝盖成方块
@@ -729,8 +907,12 @@ namespace clipvault::platform::win32
 
 				const int contentLeft = kMargin + kContentPadding;
 				const int contentRight = clientRect.right - kMargin - kContentPadding;
-				const int contentTop = kMargin + kDragBarHeight;
-				const int contentBottom = clientRect.bottom - kMargin - kContentPadding;
+
+				// 上下边界和命中测试共用 contentBounds，别在这里另算一份 ——
+				// 否则 tab 栏高度一改，绘制就从 tab 下面开始，把 tab 盖掉
+				int contentTop = 0;
+				int contentBottom = 0;
+				contentBounds(hwnd, contentTop, contentBottom);
 
 				// 文本只在左侧这一段里折行，右侧 kTimeSlotWidth 是信息列。
 				// 窗口加宽了，文本区宽度保持和加宽前一致
@@ -947,6 +1129,10 @@ namespace clipvault::platform::win32
 
 			case WM_MOUSEWHEEL:
 			{
+				// 设置和收藏视图目前没有可滚动的内容
+				if (g_currentView != View::List)
+					return 0;
+
 				// wParam 高字是有符号增量，一格滚轮是 WHEEL_DELTA（120）。
 				// 触摸板会发 30/60 这种零碎值，换算成像素不足 1 的部分留到下次，
 				// 否则轻扫会被反复取整成 0，完全没有反应
@@ -963,6 +1149,10 @@ namespace clipvault::platform::win32
 
 			case WM_MOUSEMOVE:
 			{
+				// 只有列表视图有可悬停的条目
+				if (g_currentView != View::List)
+					return 0;
+
 				// 鼠标按着时不更新悬停。这种状态有两种来源：
 				//   1. 正在拖窗口 —— 按住顶部 HTCAPTION 区，系统进入自己的移动循环，
 				//      期间照样往窗口送 WM_MOUSEMOVE。窗口在跟着鼠标跑，
@@ -999,6 +1189,7 @@ namespace clipvault::platform::win32
 
 			case WM_MOUSELEAVE:
 				g_mouseTracking = false;
+				g_pressedTab = -1;
 				if (g_hoverIndex != kNoHover)
 				{
 					g_hoverIndex = kNoHover;
@@ -1008,6 +1199,24 @@ namespace clipvault::platform::win32
 
 			case WM_LBUTTONDOWN:
 			{
+				// tab 栏优先：按在 tab 上只记录下标，切换放在松开时做（和 R4 一致）
+				const POINT tabPoint{ GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+				for (int i = 0; i < kTabCount; ++i)
+				{
+					RECT tab = tabRectFor(hwnd, i);
+					if (PtInRect(&tab, tabPoint))
+					{
+						g_pressedTab = i;
+						SetCapture(hwnd);
+						InvalidateRect(hwnd, nullptr, FALSE);
+						return 0;
+					}
+				}
+
+				// 非列表视图里没有可点的条目
+				if (g_currentView != View::List)
+					return 0;
+
 				// 按下时只判断落点、改视觉，动作一律放松开时执行（R4）。
 				// 这里要区分按的是星标还是卡片，松开时才知道该收藏还是该写回
 				const std::size_t index = hitTestRow(hwnd, GET_Y_LPARAM(lParam));
@@ -1042,6 +1251,29 @@ namespace clipvault::platform::win32
 
 			case WM_LBUTTONUP:
 			{
+				// 松开在 tab 上：切换视图。枚举顺位和 tab 下标一致，可以直接转
+				if (g_pressedTab >= 0)
+				{
+					const int pressedTab = g_pressedTab;
+					g_pressedTab = -1;
+
+					// 松开时还在同一个 tab 上才切换；拖出去等于取消
+					const POINT tabPoint{ GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+					RECT tab = tabRectFor(hwnd, pressedTab);
+					if (PtInRect(&tab, tabPoint))
+						switchView(hwnd, static_cast<View>(pressedTab));
+
+					ReleaseCapture();
+					InvalidateRect(hwnd, nullptr, FALSE);
+					return 0;
+				}
+
+				if (g_currentView != View::List)
+				{
+					ReleaseCapture();
+					return 0;
+				}
+
 				// 松开时执行动作，按 R4：按下只改视觉，动作放这里。
 				// 这样「按下后把鼠标拖走再松开」等于放弃，不会误触发
 				const bool hasTarget = g_pressedIndex != kNoHover
