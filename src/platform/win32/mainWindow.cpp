@@ -58,6 +58,7 @@ namespace clipvault::platform::win32
 		constexpr int kTabCount = 3;
 		constexpr int kTabPaddingX = 10;   // 按钮文字左右各留的边
 		constexpr int kTabMinWidth = 40;   // 文字测量失败时的兜底宽度
+		constexpr int kSettingsEntryCount = 2;
 
 		// 窗口底色：淡蓝。整个窗口就铺这一层，没有内层主框了
 		constexpr COLORREF kOuterColor = RGB(208, 228, 246);
@@ -220,7 +221,7 @@ namespace clipvault::platform::win32
 		bool g_fontOwned = false;   // GetStockObject 拿到的系统字体不能删
 		int g_lineHeight = 0;       // 一行文字占的高度，含字体自带行距
 		int g_itemHeight = 0;       // 一条记录占的高度，固定两行
-
+		int g_pressedSettingsEntry = -1;
 		// 角标用的小号字体。单独建而不是复用正文，是因为字号必须小一档；
 		// 建失败时退回正文的字体，只是角标会显得偏大
 		HFONT g_timeFont = nullptr;
@@ -591,6 +592,17 @@ namespace clipvault::platform::win32
 			return r;
 		}
 
+		RECT settingsRowRect(HWND hwnd, int index)
+		{
+			int top = 0, bottom = 0;
+			contentBounds(hwnd, top, bottom);
+			int left = 0, right = 0;
+			contentX(hwnd, left, right);
+			constexpr int kRowHeight = 24;
+			top = top + 4;
+			return RECT{left, top + kRowHeight * index , right, top + 20 + kRowHeight * index};
+		}
+
 		// 画顶部切换栏。选中的 tab 用正文色 + 下方短横线，未选中用浅灰
 		void paintTabBar(HDC hdc, HWND hwnd)
 		{
@@ -646,6 +658,53 @@ namespace clipvault::platform::win32
 				DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
 			SelectObject(hdc, oldFont);
+		}
+
+		void paintSettingsView(HDC hdc, HWND hwnd)
+		{
+			int top = 0, bottom = 0;
+			contentBounds(hwnd, top, bottom);
+			int left = 0, right = 0;
+			contentX(hwnd, left, right);
+			RECT rect;
+			HFONT oldFont = static_cast<HFONT>(SelectObject(hdc, g_font));
+			SetBkMode(hdc, TRANSPARENT);
+
+			const std::wstring text = L"当前快捷键：" + g_hotkeyMods + L" + " + g_hotkeyKey;
+			rect = settingsRowRect(hwnd, 0);
+			SetTextColor(hdc, kTextColor);
+			DrawTextW(hdc, text.c_str(), -1, &rect,
+				DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX);
+						
+			HBRUSH brush = CreateSolidBrush(RGB(255, 0, 0));
+			FrameRect(hdc, &rect, brush);   // 只描边，不填充
+
+			rect = settingsRowRect(hwnd, 1);
+			SetTextColor(hdc, kTextColor);
+			DrawTextW(hdc, L"打开数据目录", -1, &rect,
+    			DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+			rect = settingsRowRect(hwnd, 2);
+			SetTextColor(hdc, kTextColor);
+			DrawTextW(hdc, L"打开设置文件", -1, &rect,
+    			DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+			SelectObject(hdc, oldFont);
+			DeleteObject(brush);
+		}
+
+		void openSettingsEntry(int index)
+		{
+			const std::size_t pos = g_configPath.rfind(L'\\');
+    		const std::wstring dir = (pos == std::wstring::npos)
+        		? g_configPath : g_configPath.substr(0, pos);
+
+			const HINSTANCE result = (index == 0)
+        		? ShellExecuteW(nullptr, L"open", dir.c_str(), nullptr, nullptr, SW_SHOWNORMAL)
+        		: ShellExecuteW(nullptr, L"open", L"notepad.exe", g_configPath.c_str(), nullptr, SW_SHOWNORMAL);
+
+    		if (reinterpret_cast<std::intptr_t>(result) <= 32)
+        		std::printf("[settings] open failed: %d\n", index);
 		}
 
 		// 切换视图。滚动和悬停一律重置 —— 三个视图共用一份滚动偏移，
@@ -887,8 +946,10 @@ namespace clipvault::platform::win32
 				// 占位视图直接贴屏返回，不走下面的列表绘制
 				if (g_currentView != View::List)
 				{
-					paintPlaceholder(hdc, hwnd,
-						g_currentView == View::Favorites ? L"暂无收藏" : L"设置");
+					if(g_currentView == View::Settings)
+						paintSettingsView(hdc, hwnd);
+					else
+						paintPlaceholder(hdc, hwnd, L"暂无收藏");
 
 					BitBlt(screenDc, 0, 0, clientRect.right, clientRect.bottom, hdc, 0, 0, SRCCOPY);
 					SelectObject(hdc, oldBackBuffer);
@@ -1190,6 +1251,7 @@ namespace clipvault::platform::win32
 			case WM_MOUSELEAVE:
 				g_mouseTracking = false;
 				g_pressedTab = -1;
+				g_pressedSettingsEntry = -1;
 				if (g_hoverIndex != kNoHover)
 				{
 					g_hoverIndex = kNoHover;
@@ -1211,6 +1273,22 @@ namespace clipvault::platform::win32
 						InvalidateRect(hwnd, nullptr, FALSE);
 						return 0;
 					}
+				}
+
+				if(g_currentView == View::Settings)
+				{
+					const POINT pt{ GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+					for(int i = 0; i < kSettingsEntryCount; i++)
+					{
+						RECT r = settingsRowRect(hwnd, i + 1);
+						    if (PtInRect(&r, pt))
+							{
+								g_pressedSettingsEntry = i;
+								SetCapture(hwnd);
+								return 0;
+							}
+					}
+					return 0;
 				}
 
 				// 非列表视图里没有可点的条目
@@ -1265,6 +1343,20 @@ namespace clipvault::platform::win32
 
 					ReleaseCapture();
 					InvalidateRect(hwnd, nullptr, FALSE);
+					return 0;
+				}
+
+				if(g_pressedSettingsEntry >= 0)
+				{
+					const int pressed = g_pressedSettingsEntry;
+					g_pressedSettingsEntry = -1;
+
+					const POINT pt{ GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+					RECT r = settingsRowRect(hwnd, pressed + 1);
+					if (PtInRect(&r, pt))
+						openSettingsEntry(pressed);
+
+					ReleaseCapture();
 					return 0;
 				}
 
