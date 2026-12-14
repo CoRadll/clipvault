@@ -221,7 +221,9 @@ namespace clipvault::platform::win32
 		bool g_fontOwned = false;   // GetStockObject 拿到的系统字体不能删
 		int g_lineHeight = 0;       // 一行文字占的高度，含字体自带行距
 		int g_itemHeight = 0;       // 一条记录占的高度，固定两行
-		int g_pressedSettingsEntry = -1;
+		int g_pressedSettingsRow = -1;
+		bool g_settingsEditing = false;
+		int g_pressedSettingsButton = -1;
 		// 角标用的小号字体。单独建而不是复用正文，是因为字号必须小一档；
 		// 建失败时退回正文的字体，只是角标会显得偏大
 		HFONT g_timeFont = nullptr;
@@ -660,8 +662,179 @@ namespace clipvault::platform::win32
 			SelectObject(hdc, oldFont);
 		}
 
+		// ---------- 编辑态布局 ----------
+		// 4 个修饰键 + 48 个主键格子 + 取消按钮。
+		// 绘制和命中都用下面这几个矩形函数，别各自再算一遍
+
+		constexpr int kEditModifierCount = 4;
+		constexpr int kEditModifierTop = 30;
+		constexpr int kEditModifierHeight = 24;
+		constexpr int kEditModifierGap = 4;
+
+		constexpr int kEditKeyCount = 48;   // A-Z 26 + 0-9 10 + F1-F12 12
+		constexpr int kEditLetterCount = 26;
+		constexpr int kEditDigitCount = 10;
+		constexpr int kEditFunctionCount = 12;
+		constexpr int kEditKeyColumns = 10;          // 字母、数字区的列数
+		constexpr int kEditFunctionColumns = 6;      // F 键两行，每行 6 个
+		constexpr int kEditKeyCellWidth = 24;
+		constexpr int kEditKeyCellHeight = 20;
+		constexpr int kEditKeyGap = 1;
+
+		constexpr int kEditFunctionTop = 58;   // F1-F12：修饰键下面
+		constexpr int kEditLetterTop = 104;    // 字母区
+		constexpr int kEditDigitTop = 171;     // 0-9：字母区下面
+
+		constexpr int kEditButtonWidth = 64;
+		constexpr int kEditButtonHeight = 28;
+		constexpr int kEditButtonGap = 8;
+
+		RECT settingsModifierRect(HWND hwnd, int index)
+		{
+			int top = 0, bottom = 0;
+			contentBounds(hwnd, top, bottom);
+			int left = 0, right = 0;
+			contentX(hwnd, left, right);
+
+			const int width = (right - left - kEditModifierGap * 3) / 4;
+			const int x = left + index * (width + kEditModifierGap);
+			return RECT{ x, top + kEditModifierTop, x + width, top + kEditModifierTop + kEditModifierHeight };
+		}
+
+		RECT settingsKeyRect(HWND hwnd, int index)
+		{
+			int top = 0, bottom = 0;
+			contentBounds(hwnd, top, bottom);
+			int left = 0, right = 0;
+			contentX(hwnd, left, right);
+
+			// F1-F12：修饰键下面两行，每行 6 个
+			if (index >= kEditLetterCount + kEditDigitCount)
+			{
+				const int n = index - (kEditLetterCount + kEditDigitCount);
+				const int col = n % kEditFunctionColumns;
+				const int row = n / kEditFunctionColumns;
+				const int cellWidth = (right - left
+					- (kEditFunctionColumns - 1) * kEditKeyGap) / kEditFunctionColumns;
+
+				const int x = left + col * (cellWidth + kEditKeyGap);
+				const int y = top + kEditFunctionTop + row * (kEditKeyCellHeight + kEditKeyGap);
+				return RECT{ x, y, x + cellWidth, y + kEditKeyCellHeight };
+			}
+
+			// A-Z（三行）和 0-9（单独一行）共用同一套列宽
+			const bool isDigit = index >= kEditLetterCount;
+			const int n = isDigit ? index - kEditLetterCount : index;
+			const int col = n % kEditKeyColumns;
+			const int row = n / kEditKeyColumns;
+			const int totalWidth = kEditKeyColumns * kEditKeyCellWidth
+				+ (kEditKeyColumns - 1) * kEditKeyGap;
+			const int startX = left + (right - left - totalWidth) / 2;
+
+			const int x = startX + col * (kEditKeyCellWidth + kEditKeyGap);
+			const int y = isDigit
+				? top + kEditDigitTop
+				: top + kEditLetterTop + row * (kEditKeyCellHeight + kEditKeyGap);
+			return RECT{ x, y, x + kEditKeyCellWidth, y + kEditKeyCellHeight };
+		}
+
+		RECT settingsConfirmRect(HWND hwnd)
+		{
+			int top = 0, bottom = 0;
+			contentBounds(hwnd, top, bottom);
+			int left = 0, right = 0;
+			contentX(hwnd, left, right);
+
+			// 两个按钮作为一个整体水平居中
+			const int totalWidth = kEditButtonWidth * 2 + kEditButtonGap;
+			const int startX = left + (right - left - totalWidth) / 2;
+			return RECT{ startX, bottom - kEditButtonHeight, startX + kEditButtonWidth, bottom };
+		}
+
+		RECT settingsCancelRect(HWND hwnd)
+		{
+			int top = 0, bottom = 0;
+			contentBounds(hwnd, top, bottom);
+			int left = 0, right = 0;
+			contentX(hwnd, left, right);
+
+			const int totalWidth = kEditButtonWidth * 2 + kEditButtonGap;
+			const int startX = left + (right - left - totalWidth) / 2;
+			const int cancelLeft = startX + kEditButtonWidth + kEditButtonGap;
+			return RECT{ cancelLeft, bottom - kEditButtonHeight, cancelLeft + kEditButtonWidth, bottom };
+		}
+
+		const wchar_t* settingsModifierLabel(int index)
+		{
+			static const wchar_t* const kLabels[kEditModifierCount] = { L"Ctrl", L"Shift", L"Alt", L"Win" };
+			return kLabels[index];
+		}
+
+		std::wstring settingsKeyLabel(int index)
+		{
+			if (index < 26)
+				return std::wstring(1, static_cast<wchar_t>(L'A' + index));
+			if (index < 36)
+				return std::wstring(1, static_cast<wchar_t>(L'0' + (index - 26)));
+			return L"F" + std::to_wstring(index - 36 + 1);
+		}
+
+		void paintSettingsEditing(HDC hdc, HWND hwnd)
+		{
+			HFONT oldFont = static_cast<HFONT>(SelectObject(hdc, g_font));
+			SetBkMode(hdc, TRANSPARENT);
+			SetTextColor(hdc, kTextColor);
+
+			// 当前组合：第 3 步会改成实时预览，现在先显示已生效的组合
+			const std::wstring text = L"当前快捷键：" + g_hotkeyMods + L" + " + g_hotkeyKey;
+			RECT row = settingsRowRect(hwnd, 0);
+			DrawTextW(hdc, text.c_str(), -1, &row,
+				DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX);
+
+			HBRUSH brush = CreateSolidBrush(kTextColor);
+
+			// 修饰键：4 个框，文字居中
+			for (int i = 0; i < kEditModifierCount; ++i)
+			{
+				RECT r = settingsModifierRect(hwnd, i);
+				FrameRect(hdc, &r, brush);
+				DrawTextW(hdc, settingsModifierLabel(i), -1, &r,
+					DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+			}
+
+			// 主键网格：A-Z、0-9、F1-F12 共 48 格
+			for (int i = 0; i < kEditKeyCount; ++i)
+			{
+				RECT r = settingsKeyRect(hwnd, i);
+				FrameRect(hdc, &r, brush);
+				const std::wstring label = settingsKeyLabel(i);
+				DrawTextW(hdc, label.c_str(), -1, &r,
+					DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+			}
+
+			// 确定 / 取消按钮
+			RECT confirm = settingsConfirmRect(hwnd);
+			FrameRect(hdc, &confirm, brush);
+			DrawTextW(hdc, L"确定", -1, &confirm,
+				DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+			RECT cancel = settingsCancelRect(hwnd);
+			FrameRect(hdc, &cancel, brush);
+			DrawTextW(hdc, L"取消", -1, &cancel,
+				DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+			DeleteObject(brush);
+			SelectObject(hdc, oldFont);
+		}
+
 		void paintSettingsView(HDC hdc, HWND hwnd)
 		{
+			if(g_settingsEditing)
+			{
+				paintSettingsEditing(hdc, hwnd);
+				return;
+			}
+
 			int top = 0, bottom = 0;
 			contentBounds(hwnd, top, bottom);
 			int left = 0, right = 0;
@@ -721,6 +894,8 @@ namespace clipvault::platform::win32
 			g_pressedIndex = kNoHover;
 			g_pressedOnStar = false;
 			g_pressedOnTrash = false;
+			g_settingsEditing = false;
+			g_pressedSettingsRow = -1;
 
 			InvalidateRect(hwnd, nullptr, FALSE);
 		}
@@ -1251,7 +1426,8 @@ namespace clipvault::platform::win32
 			case WM_MOUSELEAVE:
 				g_mouseTracking = false;
 				g_pressedTab = -1;
-				g_pressedSettingsEntry = -1;
+				g_pressedSettingsRow = -1;
+				g_pressedSettingsButton = -1;
 				if (g_hoverIndex != kNoHover)
 				{
 					g_hoverIndex = kNoHover;
@@ -1278,12 +1454,23 @@ namespace clipvault::platform::win32
 				if(g_currentView == View::Settings)
 				{
 					const POINT pt{ GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
-					for(int i = 0; i < kSettingsEntryCount; i++)
+					if(g_settingsEditing)
 					{
-						RECT r = settingsRowRect(hwnd, i + 1);
+						RECT cancel = settingsCancelRect(hwnd);
+						if (PtInRect(&cancel, pt))
+						{
+							g_pressedSettingsButton = 1;
+							SetCapture(hwnd);
+						}
+						return 0;
+					}
+					
+					for(int i = 0; i <= kSettingsEntryCount; i++)
+					{
+						RECT r = settingsRowRect(hwnd, i);
 						    if (PtInRect(&r, pt))
 							{
-								g_pressedSettingsEntry = i;
+								g_pressedSettingsRow = i;
 								SetCapture(hwnd);
 								return 0;
 							}
@@ -1346,16 +1533,50 @@ namespace clipvault::platform::win32
 					return 0;
 				}
 
-				if(g_pressedSettingsEntry >= 0)
+				if(g_pressedSettingsRow > 0 && g_pressedSettingsRow <= 2)
 				{
-					const int pressed = g_pressedSettingsEntry;
-					g_pressedSettingsEntry = -1;
+					const int pressed = g_pressedSettingsRow;
+					g_pressedSettingsRow = -1;
 
 					const POINT pt{ GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
-					RECT r = settingsRowRect(hwnd, pressed + 1);
+					RECT r = settingsRowRect(hwnd, pressed);
 					if (PtInRect(&r, pt))
-						openSettingsEntry(pressed);
+						openSettingsEntry(pressed - 1);
 
+					ReleaseCapture();
+					return 0;
+				}
+				else if(g_pressedSettingsRow == 0)
+				{
+					g_pressedSettingsRow = -1;
+					const POINT pt{ GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+					RECT r = settingsRowRect(hwnd, 0);
+					if (PtInRect(&r, pt))
+					{
+						g_settingsEditing = true;
+						InvalidateRect(hwnd, nullptr, FALSE);
+					}			
+					ReleaseCapture();
+					return 0;
+				}
+				else if(g_pressedSettingsButton != -1)
+				{
+					const int pressed = g_pressedSettingsButton;
+    				g_pressedSettingsButton = -1;
+					const POINT pt{ GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+					RECT r = (pressed) == 0 ? settingsConfirmRect(hwnd) : settingsCancelRect(hwnd);
+					if (PtInRect(&r, pt))
+					{
+						if(pressed == 1)
+						{
+							g_settingsEditing = false;
+        					InvalidateRect(hwnd, nullptr, FALSE);
+						}
+						else
+						{
+
+						}
+					}
 					ReleaseCapture();
 					return 0;
 				}
