@@ -224,6 +224,8 @@ namespace clipvault::platform::win32
 		int g_pressedSettingsRow = -1;
 		bool g_settingsEditing = false;
 		int g_pressedSettingsButton = -1;
+		unsigned int g_editMods = clipvault::core::kDefaultMods;   // 编辑中的修饰键位掩码
+		unsigned int g_editKey  = clipvault::core::kDefaultKey;    // 编辑中的主键 VK
 		// 角标用的小号字体。单独建而不是复用正文，是因为字号必须小一档；
 		// 建失败时退回正文的字体，只是角标会显得偏大
 		HFONT g_timeFont = nullptr;
@@ -786,7 +788,10 @@ namespace clipvault::platform::win32
 			SetTextColor(hdc, kTextColor);
 
 			// 当前组合：第 3 步会改成实时预览，现在先显示已生效的组合
-			const std::wstring text = L"当前快捷键：" + g_hotkeyMods + L" + " + g_hotkeyKey;
+			std::wstring text = L"当前快捷键：";
+			if(g_editMods != 0)
+				text = text + clipvault::core::formatModifiers(g_editMods) + L" + ";
+			text = text + clipvault::core::formatKey(g_editKey);
 			RECT row = settingsRowRect(hwnd, 0);
 			DrawTextW(hdc, text.c_str(), -1, &row,
 				DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX);
@@ -794,9 +799,27 @@ namespace clipvault::platform::win32
 			HBRUSH brush = CreateSolidBrush(kTextColor);
 
 			// 修饰键：4 个框，文字居中
+			int count = (g_editMods & clipvault::core::kModControl ? 1 : 0)
+				+ (g_editMods & clipvault::core::kModShift   ? 1 : 0)
+				+ (g_editMods & clipvault::core::kModAlt     ? 1 : 0)
+				+ (g_editMods & clipvault::core::kModWin     ? 1 : 0);
+
 			for (int i = 0; i < kEditModifierCount; ++i)
 			{
+				bool select = (g_editMods & clipvault::core::modifierBit(i)) != 0;
+				bool disabled = !select && count >= 2;
 				RECT r = settingsModifierRect(hwnd, i);
+				if(select == true)
+				{
+					HBRUSH keyBrush = CreateSolidBrush(kTextColor);
+					FillRect(hdc, &r, keyBrush);
+					SetTextColor(hdc, kCardColor);
+				}
+				else if(disabled == true)
+					SetTextColor(hdc, kHintColor);
+				else
+					SetTextColor(hdc, kTextColor);
+				
 				FrameRect(hdc, &r, brush);
 				DrawTextW(hdc, settingsModifierLabel(i), -1, &r,
 					DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
@@ -806,6 +829,14 @@ namespace clipvault::platform::win32
 			for (int i = 0; i < kEditKeyCount; ++i)
 			{
 				RECT r = settingsKeyRect(hwnd, i);
+				if(g_editKey == clipvault::core::keyVk(i))
+				{
+					HBRUSH keyBrush = CreateSolidBrush(kTextColor);
+					FillRect(hdc, &r, keyBrush);
+					SetTextColor(hdc, kCardColor);
+				}	
+				else
+					SetTextColor(hdc, kTextColor);
 				FrameRect(hdc, &r, brush);
 				const std::wstring label = settingsKeyLabel(i);
 				DrawTextW(hdc, label.c_str(), -1, &r,
@@ -1554,6 +1585,10 @@ namespace clipvault::platform::win32
 					if (PtInRect(&r, pt))
 					{
 						g_settingsEditing = true;
+						const clipvault::core::Hotkey hk =
+    						clipvault::core::parseHotkey(g_hotkeyMods, g_hotkeyKey);
+						g_editMods = hk.mods;
+						g_editKey = hk.key;
 						InvalidateRect(hwnd, nullptr, FALSE);
 					}			
 					ReleaseCapture();

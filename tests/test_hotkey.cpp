@@ -88,3 +88,37 @@ TEST_CASE("热键：格式化后再解析能还原")
 	REQUIRE(roundTrip.mods == origin.mods);
 	REQUIRE(roundTrip.key == origin.key);
 }
+
+TEST_CASE("热键：设置页下标到位掩码")
+{
+	using clipvault::core::modifierBit;
+	REQUIRE(modifierBit(0) == kModControl);
+	REQUIRE(modifierBit(1) == kModShift);
+	REQUIRE(modifierBit(2) == kModAlt);
+	REQUIRE(modifierBit(3) == kModWin);
+}
+
+TEST_CASE("热键：下标越界返回 0")
+{
+	using clipvault::core::modifierBit;
+	REQUIRE(modifierBit(-1) == 0u);
+	REQUIRE(modifierBit(4) == 0u);
+}
+
+TEST_CASE("热键：主键网格下标到 VK")
+{
+	using clipvault::core::keyVk;
+	REQUIRE(keyVk(0) == static_cast<unsigned int>('A'));
+	REQUIRE(keyVk(25) == static_cast<unsigned int>('Z'));
+	REQUIRE(keyVk(26) == static_cast<unsigned int>('0'));
+	REQUIRE(keyVk(35) == static_cast<unsigned int>('9'));
+	REQUIRE(keyVk(36) == 0x70u);   // F1
+	REQUIRE(keyVk(47) == 0x7Bu);   // F12
+}
+
+TEST_CASE("热键：主键网格下标越界返回 0")
+{
+	using clipvault::core::keyVk;
+	REQUIRE(keyVk(-1) == 0u);
+	REQUIRE(keyVk(48) == 0u);
+}

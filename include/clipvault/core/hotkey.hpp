@@ -29,4 +29,27 @@ namespace clipvault::core
     // 反向：给保存和界面显示用。修饰键固定按 Ctrl+Shift+Alt+Win 顺序输出
     std::wstring formatModifiers(unsigned int mods);
     std::wstring formatKey(unsigned int key);
+
+    // 设置页修饰键按钮的下标 → 位掩码。
+    // 顺序和界面的 settingsModifierLabel 一致：0 Ctrl、1 Shift、2 Alt、3 Win。
+    // 越界返回 0。
+    inline constexpr unsigned int modifierBit(int index)
+    {
+        constexpr unsigned int kBits[4] = { kModControl, kModShift, kModAlt, kModWin };
+        return (index >= 0 && index < 4) ? kBits[index] : 0u;
+    }
+
+    // 设置页主键网格的下标 → 虚拟键码。
+    // 顺序和界面的 settingsKeyLabel 一致：0–25 A–Z，26–35 0–9，36–47 F1–F12。
+    // 越界返回 0。
+    inline constexpr unsigned int keyVk(int index)
+    {
+        if (index >= 0 && index < 26)
+            return static_cast<unsigned int>('A' + index);
+        if (index >= 26 && index < 36)
+            return static_cast<unsigned int>('0' + (index - 26));
+        if (index >= 36 && index < 48)
+            return 0x70u + static_cast<unsigned int>(index - 36);
+        return 0u;
+    }
 }
