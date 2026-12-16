@@ -3,6 +3,7 @@
 #include "clipvault/platform/win32/clipboardWriter.hpp"   // writeClipboardText：点击写回
 #include "clipvault/platform/win32/config.hpp"            // loadConfig / saveConfig
 #include "clipvault/platform/win32/trayIcon.hpp"         // 托盘图标 + kTrayMessage
+#include "resource.h"                                    // IDI_CLIPVAULT_ICON
 #include "clipvault/core/clipStore.hpp"
 #include "clipvault/core/hotkey.hpp"         // parseHotkey：配置里的组合键 → MOD_* + VK
 #include "clipvault/core/textPreview.hpp"   // preparePreview：显示前的去首部空白 + 截断
@@ -59,6 +60,10 @@ namespace clipvault::platform::win32
 		constexpr int kTabPaddingX = 10;   // 按钮文字左右各留的边
 		constexpr int kTabMinWidth = 40;   // 文字测量失败时的兜底宽度
 		constexpr int kSettingsEntryCount = 2;
+		constexpr int kSettingsAutostartRow = 3;    // 只读态第 3 行：开机自启动
+		constexpr int kSettingsCheckboxSize = 16;
+		constexpr int kSettingsExitWidth = 108;     // 左下角「退出 ClipVault」按钮
+		constexpr int kSettingsExitHeight = 28;
 
 		// 窗口底色：淡蓝。整个窗口就铺这一层，没有内层主框了
 		constexpr COLORREF kOuterColor = RGB(208, 228, 246);
@@ -163,6 +168,9 @@ namespace clipvault::platform::win32
 			std::wstring  timeText;
 			// 是否已收藏。决定星标画实心还是空心，点击时决定是收藏还是取消
 			bool isFavorite = false;
+			// 全文。写回剪贴板、取消收藏、删除都要用它（text 只是截断过的预览）。
+			// 收藏视图的行 id 是 favorites.id，不能拿它去查 clips，所以全文直接留在行里
+			std::string content;
 		};
 
 		// 列表内容，顺序就是显示顺序（最近的在前）。
@@ -230,6 +238,7 @@ namespace clipvault::platform::win32
 		unsigned int g_editMods = clipvault::core::kDefaultMods;   // 编辑中的修饰键位掩码
 		unsigned int g_editKey  = clipvault::core::kDefaultKey;    // 编辑中的主键 VK
 		std::wstring g_hotkeyError;   // 编辑态里显示的注册失败原因，空串 = 没有提示
+		bool g_autoStart = false;     // 开机自启动的勾选状态（仅界面占位，尚未接注册表）
 		// 角标用的小号字体。单独建而不是复用正文，是因为字号必须小一档；
 		// 建失败时退回正文的字体，只是角标会显得偏大
 		HFONT g_timeFont = nullptr;
@@ -467,8 +476,9 @@ namespace clipvault::platform::win32
 			DeleteObject(pen);
 		}
 
-		// 切换某一条的收藏状态。收藏传 clip id；取消收藏要先回库取原文，
-		// 因为 unfavorite 是按内容定位的（收藏条目可能已被 trim 出 clips）
+		// 切换某一条的收藏状态。
+		// 收藏视图里点星标 = 取消收藏（行会从收藏列表消失）；列表视图里未收藏 → 收藏（按 clips.id），
+		// 已收藏 → 取消收藏（按内容，因为收藏条目可能已被 trim 出 clips）
 		void toggleFavorite(HWND hwnd, clipvault::core::ClipStore& store, std::size_t index)
 		{
 			if (index >= g_rows.size())
@@ -476,9 +486,9 @@ namespace clipvault::platform::win32
 
 			try
 			{
-				if (g_rows[index].isFavorite)
+				if (g_currentView == View::Favorites || g_rows[index].isFavorite)
 				{
-					const std::string content = store.contentById(g_rows[index].id);
+					const std::string& content = g_rows[index].content;
 					if (!content.empty())
 						store.unfavorite(content.c_str());
 				}
@@ -487,7 +497,7 @@ namespace clipvault::platform::win32
 					store.favorite(g_rows[index].id);
 				}
 
-				// 收藏状态变了，列表缓存和星标都要跟着更新
+				// 收藏状态变了，当前视图的行缓存和星标都要跟着更新
 				rebuildRows(store, hwnd);
 				// rebuildRows 会清掉悬停行，这里按光标位置补回来，
 				// 否则点完星标后指针还停在原地，星标却先消失了
@@ -509,9 +519,8 @@ namespace clipvault::platform::win32
 
 			try
 			{
-				// 删除按内容匹配（两表 content 都 UNIQUE）。g_rows 里只有预览文本，
-				// 要回 clips 表按 id 取全文再删 —— 不能把截断过的预览传进去
-				const std::string content = store.contentById(g_rows[index].id);
+				// 删除按内容匹配（两表 content 都 UNIQUE），全文就在行里，不用回查
+				const std::string& content = g_rows[index].content;
 				if (!content.empty())
 					store.remove(content);
 
@@ -774,6 +783,17 @@ namespace clipvault::platform::win32
 			return RECT{ cancelLeft, bottom - kEditButtonHeight, cancelLeft + kEditButtonWidth, bottom };
 		}
 
+		// 设置页左下角的「退出 ClipVault」按钮（只在只读态显示）
+		RECT settingsExitRect(HWND hwnd)
+		{
+			int top = 0, bottom = 0;
+			contentBounds(hwnd, top, bottom);
+			int left = 0, right = 0;
+			contentX(hwnd, left, right);
+
+			return RECT{ left, bottom - kSettingsExitHeight, left + kSettingsExitWidth, bottom };
+		}
+
 		const wchar_t* settingsModifierLabel(int index)
 		{
 			static const wchar_t* const kLabels[kEditModifierCount] = { L"Ctrl", L"Shift", L"Alt", L"Win" };
@@ -914,6 +934,44 @@ namespace clipvault::platform::win32
 			DrawTextW(hdc, L"打开设置文件", -1, &rect,
     			DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
+			// 开机自启动：左侧文字，右侧复选框（目前只做界面，不接注册表逻辑）
+			rect = settingsRowRect(hwnd, kSettingsAutostartRow);
+			SetTextColor(hdc, kTextColor);
+			DrawTextW(hdc, L"开机自启动", -1, &rect,
+				DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+			const int boxSize = kSettingsCheckboxSize;
+			RECT box{};
+			box.right = rect.right;
+			box.left = box.right - boxSize;
+			box.top = (rect.top + rect.bottom - boxSize) / 2;
+			box.bottom = box.top + boxSize;
+
+			HBRUSH boxBrush = CreateSolidBrush(kTextColor);
+			FrameRect(hdc, &box, boxBrush);
+			DeleteObject(boxBrush);
+
+			if (g_autoStart)
+			{
+				// 勾选态：画一个两段折线的勾，2px 的笔
+				HPEN tickPen = CreatePen(PS_SOLID, 2, kTextColor);
+				HPEN oldPen = static_cast<HPEN>(SelectObject(hdc, tickPen));
+				MoveToEx(hdc, box.left + 3, box.top + 8, nullptr);
+				LineTo(hdc, box.left + 7, box.top + 12);
+				LineTo(hdc, box.left + 13, box.top + 4);
+				SelectObject(hdc, oldPen);
+				DeleteObject(tickPen);
+			}
+
+			// 左下角「退出 ClipVault」按钮
+			RECT exitRect = settingsExitRect(hwnd);
+			HBRUSH exitBrush = CreateSolidBrush(kTextColor);
+			FrameRect(hdc, &exitRect, exitBrush);
+			DeleteObject(exitBrush);
+			SetTextColor(hdc, kTextColor);
+			DrawTextW(hdc, L"退出 ClipVault", -1, &exitRect,
+				DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
 			SelectObject(hdc, oldFont);
 			DeleteObject(brush);
 		}
@@ -953,6 +1011,15 @@ namespace clipvault::platform::win32
 			g_pressedSettingsButton = -1;
 			g_hotkeyError.clear();
 
+			// 列表和收藏共用 g_rows：切换后立刻按当前视图重新查一次
+			if (view == View::List || view == View::Favorites)
+			{
+				auto* store = reinterpret_cast<clipvault::core::ClipStore*>(
+					GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+				if (store != nullptr)
+					rebuildRows(*store, hwnd);
+			}
+
 			InvalidateRect(hwnd, nullptr, FALSE);
 		}
 
@@ -966,7 +1033,11 @@ namespace clipvault::platform::win32
 			g_pressedIndex = kNoHover;
 			try
 			{
-				const auto records = store.recent(clipvault::core::kClipLimit);
+				// 数据源按当前视图选：列表视图查 clips，收藏视图查 favorites。
+				// 收藏视图的行 id 是 favorites.id，和 clips.id 是两套自增编号
+				const auto records = (g_currentView == View::Favorites)
+					? store.favorites()
+					: store.recent(clipvault::core::kClipLimit);
 
 				// 所有条目共用同一个「现在」，否则同一屏里相邻两条可能差出几毫秒，
 				// 分档边界上会出现「刚刚」和「1分钟前」并排的怪象
@@ -978,6 +1049,7 @@ namespace clipvault::platform::win32
 				{
 					ClipRow row;
 					row.id = record.id;
+					row.content = record.content;
 					row.text = toWide(
 						clipvault::core::preparePreview(record.content, kPreviewBytes));
 					row.timeText = toWide(clipvault::core::formatRelativeTime(
@@ -1173,14 +1245,10 @@ namespace clipvault::platform::win32
 				// ---------- 顶部切换栏 ----------
 				paintTabBar(hdc, hwnd);
 
-				// 收藏 / 设置先占位，内容分别在 M3-5 / M3-4 填。
-				// 占位视图直接贴屏返回，不走下面的列表绘制
-				if (g_currentView != View::List)
+				// 设置视图直接画自己的页面；列表和收藏视图共用下面的卡片列表绘制
+				if (g_currentView == View::Settings)
 				{
-					if(g_currentView == View::Settings)
-						paintSettingsView(hdc, hwnd);
-					else
-						paintPlaceholder(hdc, hwnd, L"暂无收藏");
+					paintSettingsView(hdc, hwnd);
 
 					BitBlt(screenDc, 0, 0, clientRect.right, clientRect.bottom, hdc, 0, 0, SRCCOPY);
 					SelectObject(hdc, oldBackBuffer);
@@ -1245,7 +1313,9 @@ namespace clipvault::platform::win32
 					area.top = contentTop;
 					area.right = contentRight;
 					area.bottom = contentBottom;
-					DrawTextW(hdc, L"暂无记录", -1, &area,
+					const wchar_t* emptyText = (g_currentView == View::Favorites)
+						? L"暂无收藏" : L"暂无记录";
+					DrawTextW(hdc, emptyText, -1, &area,
 						DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
 					SelectObject(hdc, previousFont);
@@ -1421,8 +1491,8 @@ namespace clipvault::platform::win32
 
 			case WM_MOUSEWHEEL:
 			{
-				// 设置和收藏视图目前没有可滚动的内容
-				if (g_currentView != View::List)
+				// 列表和收藏都走卡片列表，可滚动；设置视图没有可滚动内容
+				if (g_currentView == View::Settings)
 					return 0;
 
 				// wParam 高字是有符号增量，一格滚轮是 WHEEL_DELTA（120）。
@@ -1441,8 +1511,8 @@ namespace clipvault::platform::win32
 
 			case WM_MOUSEMOVE:
 			{
-				// 只有列表视图有可悬停的条目
-				if (g_currentView != View::List)
+				// 列表和收藏视图都有可悬停的条目
+				if (g_currentView == View::Settings)
 					return 0;
 
 				// 鼠标按着时不更新悬停。这种状态有两种来源：
@@ -1558,7 +1628,15 @@ namespace clipvault::platform::win32
 							return 0;
 						}
 					}
-					for(int i = 0; i <= kSettingsEntryCount; i++)
+					// 设置页左下角「退出 ClipVault」按钮
+					RECT exitRect = settingsExitRect(hwnd);
+					if (PtInRect(&exitRect, pt))
+					{
+						g_pressedSettingsButton = 2;
+						SetCapture(hwnd);
+						return 0;
+					}
+					for(int i = 0; i <= kSettingsAutostartRow; i++)
 					{
 						RECT r = settingsRowRect(hwnd, i);
 						    if (PtInRect(&r, pt))
@@ -1571,8 +1649,8 @@ namespace clipvault::platform::win32
 					return 0;
 				}
 
-				// 非列表视图里没有可点的条目
-				if (g_currentView != View::List)
+				// 设置视图在前面已经单独处理；列表和收藏共用下面的条目命中
+				if (g_currentView == View::Settings)
 					return 0;
 
 				// 按下时只判断落点、改视觉，动作一律放松开时执行（R4）。
@@ -1657,15 +1735,40 @@ namespace clipvault::platform::win32
 					ReleaseCapture();
 					return 0;
 				}
+				else if(g_pressedSettingsRow == kSettingsAutostartRow)
+				{
+					g_pressedSettingsRow = -1;
+					const POINT pt{ GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+					RECT r = settingsRowRect(hwnd, kSettingsAutostartRow);
+					if (PtInRect(&r, pt))
+					{
+						// 自启动逻辑还没接：先只切换界面上的勾选状态
+						g_autoStart = !g_autoStart;
+						InvalidateRect(hwnd, nullptr, FALSE);
+					}
+					ReleaseCapture();
+					return 0;
+				}
 				else if(g_pressedSettingsButton != -1)
 				{
 					const int pressed = g_pressedSettingsButton;
     				g_pressedSettingsButton = -1;
 					const POINT pt{ GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
-					RECT r = (pressed) == 0 ? settingsConfirmRect(hwnd) : settingsCancelRect(hwnd);
+					RECT r = settingsCancelRect(hwnd);
+					if (pressed == 0)
+						r = settingsConfirmRect(hwnd);
+					else if (pressed == 2)
+						r = settingsExitRect(hwnd);
 					if (PtInRect(&r, pt))
 					{
-						if(pressed == 1)
+						if (pressed == 2)
+						{
+							// 退出程序：DestroyWindow 触发 WM_DESTROY（注销热键、摘托盘、保存窗口位置），
+							// 随后 PostQuitMessage 让消息循环结束、进程退出
+							DestroyWindow(hwnd);
+							return 0;
+						}
+						else if(pressed == 1)
 						{
 							g_settingsEditing = false;
 							g_hotkeyError.clear();
@@ -1759,7 +1862,7 @@ namespace clipvault::platform::win32
 					}
 				}
 
-				if (g_currentView != View::List)
+				if (g_currentView == View::Settings)
 				{
 					ReleaseCapture();
 					return 0;
@@ -1789,11 +1892,10 @@ namespace clipvault::platform::win32
 						}
 						else
 						{
-							// 列表里存的是截断过的预览，写回必须回数据库拿原文
-							const std::int64_t id = g_rows[g_pressedIndex].id;
+							// 行里存着全文；text 只是截断过的预览，不能写回
 							try
 							{
-								const std::string original = store->contentById(id);
+								const std::string& original = g_rows[g_pressedIndex].content;
 								if (!original.empty())
 									writeClipboardText(original);
 							}
@@ -1901,15 +2003,22 @@ namespace clipvault::platform::win32
 
 		// ---------- 第一步：注册窗口类 ----------
 		// 这一步不创建任何窗口，只是向系统声明"我要一种叫这个名字、长这样的窗口"
-		WNDCLASSW wc{};
+		WNDCLASSEXW wc{};
+		wc.cbSize = sizeof(wc);                           // EX 版必须填结构体大小
 		wc.lpfnWndProc = windowProc;                      // 消息送到哪个函数
 		wc.hInstance = instance;
 		wc.lpszClassName = kClassName;                    // 类名，创建窗口时按它查找
 		wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+		// 窗口图标：大图标给 Alt+Tab / 任务栏，小图标按系统小图标尺寸单独加载（取 .ico 里的 16px）
+		wc.hIcon = LoadIconW(instance, MAKEINTRESOURCEW(IDI_CLIPVAULT_ICON));
+		wc.hIconSm = static_cast<HICON>(LoadImageW(instance,
+			MAKEINTRESOURCEW(IDI_CLIPVAULT_ICON), IMAGE_ICON,
+			GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON),
+			LR_DEFAULTCOLOR | LR_SHARED));
 		// 留空：背景由 WM_PAINT 里的 FillRect 自己画，不用系统的刷子
 		wc.hbrBackground = nullptr;
 
-		if (RegisterClassW(&wc) == 0)
+		if (RegisterClassExW(&wc) == 0)
 		{
 			// 注册失败没有异常可捕，只能查返回值；最常见原因是类名已经被注册过
 			return;
@@ -1948,6 +2057,13 @@ namespace clipvault::platform::win32
 		}
 		SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&store));
 		AddClipboardFormatListener(hwnd); //登记，剪贴板有变化则进行通知
+
+		// 显式给窗口设图标（类图标之外再走一次 WM_SETICON）：
+		// 任务栏 / Alt+Tab 直接取窗口图标，不依赖类注册时的默认值
+		SendMessageW(hwnd, WM_SETICON, ICON_BIG,
+			reinterpret_cast<LPARAM>(wc.hIcon));
+		SendMessageW(hwnd, WM_SETICON, ICON_SMALL,
+			reinterpret_cast<LPARAM>(wc.hIconSm));
 
 		// ---------- 第三步：建字体，量行高 ----------
 		// 整个进程建一次，绝不放在 WM_PAINT 里：
@@ -2013,9 +2129,11 @@ namespace clipvault::platform::win32
 		}
 
 		// ---------- 挂托盘图标 ----------
-		// 现在项目里还没有自己的 .ico，先用系统默认图标占位。
-		// 以后要换成自己的图标，把 .ico 放进项目，改这一行 LoadIconW 即可
-		HICON trayIcon = LoadIconW(nullptr, IDI_APPLICATION);
+		// 用项目自己的多尺寸 .ico，按系统小图标尺寸加载（托盘是 16px 左右，直接拿大图会被缩糊）
+		HICON trayIcon = static_cast<HICON>(LoadImageW(instance,
+			MAKEINTRESOURCEW(IDI_CLIPVAULT_ICON), IMAGE_ICON,
+			GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON),
+			LR_DEFAULTCOLOR | LR_SHARED));
 		g_trayReady = addTrayIcon(hwnd, trayIcon, L"clipvault");
 		if (!g_trayReady)
 			std::printf("[tray] add icon failed\n");

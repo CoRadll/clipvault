@@ -28,6 +28,14 @@
 
 三个按钮在内容区宽度内居中排列，不铺满整行；选中项下方短横线宽 18。
 
+## 设置页
+
+| 常量 | 当前值 | 说明 |
+|---|---|---|
+| `kSettingsAutostartRow` | 3 | 只读态第 3 行：开机自启动（左侧文字、右侧复选框） |
+| `kSettingsCheckboxSize` | 16 | 复选框边长，靠内容区右边界、在行内垂直居中 |
+| `kSettingsExitWidth` / `kSettingsExitHeight` | 108 / 28 | 只读态左下角「退出 ClipVault」按钮 |
+
 ## 颜色
 
 | 常量 | 值 | 用途 |

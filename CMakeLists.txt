@@ -30,7 +30,10 @@ add_executable(clipvault
 	src/platform/win32/config.cpp
 	src/platform/win32/clipboardReader.cpp
 	src/platform/win32/clipboardWriter.cpp
-	src/platform/win32/trayIcon.cpp)
+	src/platform/win32/trayIcon.cpp
+	res/clipvault.rc)
+# 资源头文件（resource.h）和 .rc 在 res/ 下，找到 IDI_CLIPVAULT_ICON 的 ID
+target_include_directories(clipvault PRIVATE res)
 # shell32 提供 Shell_NotifyIconW（托盘图标）；advapi32 提供令牌/完整性级别查询
 target_link_libraries(clipvault PRIVATE clipvault_core shell32 advapi32)
 if (WIN32)
