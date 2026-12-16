@@ -35,7 +35,7 @@ add_executable(clipvault
 # 资源头文件（resource.h）和 .rc 在 res/ 下，找到 IDI_CLIPVAULT_ICON 的 ID
 target_include_directories(clipvault PRIVATE res)
 # shell32 提供 Shell_NotifyIconW（托盘图标）；advapi32 提供令牌/完整性级别查询
-target_link_libraries(clipvault PRIVATE clipvault_core shell32 advapi32)
+target_link_libraries(clipvault PRIVATE clipvault_core shell32 advapi32 msimg32)
 if (WIN32)
 	# NOMINMAX 关掉 windows.h 里的 min / max 宏。
 	# 不关的话 std::min(a, b) 会被宏改写成 std::((a) < (b) ? (a) : (b))，编译直接报错。

@@ -10,7 +10,7 @@ struct sqlite3;
 
 namespace clipvault::core
 {
-    inline constexpr std::size_t kClipLimit = 100;
+    inline constexpr std::size_t kClipLimit = 200;
     class ClipStore
     {
     private:

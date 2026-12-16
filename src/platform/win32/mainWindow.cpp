@@ -49,9 +49,10 @@ namespace clipvault::platform::win32
 		// 内外两层之间的间距，四周相同
 		constexpr int kMargin = 6;
 
-		// 顶部这一段可以按住拖动窗口。
-		// 它只存在于命中测试里，外观上看不出任何"标题栏"的分界。
-		constexpr int kDragBarHeight = 24;
+		// 顶部拖动栏高度：既决定命中测试里可拖的条带（kMargin + kDragBarHeight），
+		// 也决定 tab 栏和内容区从哪里开始。压小它，整页布局会跟着上移、内容区变高。
+		// 它在外观上看不出任何"标题栏"的分界。
+		constexpr int kDragBarHeight = 12;
 
 		// 顶部视图切换栏：放在拖动区下面、内容区上面。
 		// 按钮只包住文字加一点边距，不铺满整行；顺序必须和 View 枚举一致
@@ -65,8 +66,13 @@ namespace clipvault::platform::win32
 		constexpr int kSettingsExitWidth = 108;     // 左下角「退出 ClipVault」按钮
 		constexpr int kSettingsExitHeight = 28;
 
-		// 窗口底色：淡蓝。整个窗口就铺这一层，没有内层主框了
-		constexpr COLORREF kOuterColor = RGB(208, 228, 246);
+		// 窗口底色：对角柔光玻璃底 —— 左上最亮（近白蓝）、向右略深、向下更深，右下最深。
+		// 四角颜色用两颗三角形的线性插值铺出来，比纯竖向渐变多一点"光从左上来"的感觉。
+		// 纯 GDI 没有真 alpha，"玻璃质感"靠渐变 + 浅蓝细描边 + 偏移投影模拟
+		constexpr COLORREF kBgTopLeft = RGB(236, 246, 255);
+		constexpr COLORREF kBgTopRight = RGB(214, 232, 250);
+		constexpr COLORREF kBgBottomLeft = RGB(206, 226, 247);
+		constexpr COLORREF kBgBottomRight = RGB(184, 208, 235);
 		// 列表文字：比纯黑柔和的深灰，在白卡片上对比度足够
 		constexpr COLORREF kTextColor = RGB(48, 52, 60);
 
@@ -76,28 +82,38 @@ namespace clipvault::platform::win32
 		// 内容区相对窗口边缘内缩的量
 		constexpr int kContentPadding = 8;
 
+		// 列表 / 收藏视图的内容顶部在 tab 栏下面再留的一段，第一张卡片才不顶着切换栏。
+		// 只作用于这两个卡片列表视图（绘制、命中、滚动边界共用）；设置页仍从 contentBounds 的上边界开始
+		constexpr int kListTopGap = 8;
+
 		// 相邻两条记录之间留的空隙。
 		// 卡片会吃掉一部分，所以留 10，扣掉卡片上下外扩 3+3 之后还剩 4px 视觉间隙
 		constexpr int kItemGap = 10;
 
-		// 每条记录的白色圆角卡片，浮在淡蓝底上。
-		//
-		// GDI 的刷子只能实色填充，画不出真正的 alpha。
-		// 但底色是纯色，所以"白色 90% 不透明"可以直接算成等效色：
-		//   R = 0.9*255 + 0.1*208 = 250
-		//   G = 0.9*255 + 0.1*228 = 252
-		//   B = 0.9*255 + 0.1*246 = 254
-		// 视觉上和真半透明一致。以后底色若变成渐变或图片，就得改用 AlphaBlend。
-		constexpr COLORREF kCardColor = RGB(250, 252, 254);
+		// 每条记录的白色圆角卡片，浮在渐变底上。
+		// 卡片本体不再是一个纯色：上沿近白、下沿略微偏蓝，像薄玻璃透光后的渐变。
+		constexpr COLORREF kCardColor = RGB(250, 252, 254);   // 编辑态里反白键帽的文字色也用它
+		constexpr COLORREF kCardTopColor = RGB(253, 254, 255);
+		constexpr COLORREF kCardBottomColor = RGB(240, 247, 254);
 		constexpr int kCardRadius = 8;
+		// 卡片描边与投影：浅蓝细线 + 向下偏移的深色圆角块，让白色卡片"浮"起来
+		constexpr COLORREF kCardBorderColor = RGB(212, 226, 242);
+		constexpr COLORREF kCardShadowColor = RGB(180, 203, 228);
+		constexpr int kCardShadowOffset = 2;
 
-		// 鼠标悬停的那条卡片：比普通卡片深一档、偏蓝，和淡蓝底同色系。
+		// 鼠标悬停的那条卡片：整体比普通卡片深一档、偏蓝（同样是上亮下深的一对渐变色）。
 		// 这是"这条可以点"的唯一提示
-		constexpr COLORREF kCardHoverColor = RGB(234, 241, 251);
+		constexpr COLORREF kCardHoverTopColor = RGB(241, 248, 255);
+		constexpr COLORREF kCardHoverBottomColor = RGB(228, 240, 252);
 
 		// 鼠标按下的那条卡片：比悬停再深一档，给"已经按住了"的手感。
 		// 注意不能比窗口底色更深，否则看起来像凹陷进了卡片背后的蓝底
-		constexpr COLORREF kCardPressedColor = RGB(216, 229, 246);
+		constexpr COLORREF kCardPressedTopColor = RGB(228, 239, 252);
+		constexpr COLORREF kCardPressedBottomColor = RGB(211, 226, 245);
+
+		// 选中的 tab 垫的浅色圆角胶囊：替代原来的下划线，像玻璃面上的一小块高光
+		constexpr COLORREF kTabPillColor = RGB(244, 250, 255);
+		constexpr COLORREF kTabPillBorderColor = RGB(214, 230, 246);
 
 		// 背景块相对文字矩形每边外扩的量
 		constexpr int kCardPadding = 3;
@@ -112,9 +128,10 @@ namespace clipvault::platform::win32
 
 		// 每条记录最多保留的字节数，传给 core::preparePreview 由它截断。
 		// 单条内容允许到 2 MB，原样留着的话每次重绘都要扫一遍全串，
-		// 拖动窗口会明显掉帧；而两行的宽度最多也就几十个汉字，300 字节够用。
+		// 拖动窗口会明显掉帧；文本区约 196px 宽、两行，纯汉字也就 32 个左右（约 96 字节），
+		// 100 字节刚好覆盖，多截出来的部分本来也画不出来。
 		// 截多少属于显示策略，所以常量留在窗口层，core 只收参数。
-		constexpr std::size_t kPreviewBytes = 300;
+		constexpr std::size_t kPreviewBytes = 100;
 
 		// 滚轮一格滚多少像素。Windows 列表一次大约滚两三行文本，60 接近这个手感；
 		// 想更轻调到 40，想一屏翻过去调到 120
@@ -142,11 +159,15 @@ namespace clipvault::platform::win32
 
 		// 右侧信息列里的两个动作图标：星标和垃圾桶并排，纵向居中。
 		// 只在鼠标悬停的那一行显示，不占平时的视觉空间
-		constexpr int kActionSize = 18;
-		constexpr int kActionGap = 8;        // 两个图标之间
-		// 两个图标整体在信息列里居中：列宽 56，图标总宽 44，左边空 6
-		constexpr int kActionCenterOffset =
-			(kTimeSlotWidth - (kActionSize * 2 + kActionGap)) / 2;
+		constexpr int kActionSize = 14;
+		constexpr int kActionGap = 6;        // 两个图标之间
+		// 图标整体靠右：离信息列右沿（卡片内沿）只留 2px
+		constexpr int kActionRightPadding = 2;
+		// 图标在行内垂直居中后再往下挪一点，避开右上角的时间文字
+		constexpr int kActionTopOffset = 4;
+		// 星标左边缘相对 row.right 的偏移：信息列宽 56，减去右边距和两个图标的总宽
+		constexpr int kActionLeftOffset =
+			kTimeSlotWidth - kActionRightPadding - (kActionSize * 2 + kActionGap);
 		// 已收藏填实心灰，未收藏只描一圈浅灰蓝
 		constexpr COLORREF kStarFilledColor = RGB(140, 155, 175);
 		constexpr COLORREF kStarOutlineColor = RGB(160, 175, 195);
@@ -238,10 +259,91 @@ namespace clipvault::platform::win32
 		unsigned int g_editMods = clipvault::core::kDefaultMods;   // 编辑中的修饰键位掩码
 		unsigned int g_editKey  = clipvault::core::kDefaultKey;    // 编辑中的主键 VK
 		std::wstring g_hotkeyError;   // 编辑态里显示的注册失败原因，空串 = 没有提示
-		bool g_autoStart = false;     // 开机自启动的勾选状态（仅界面占位，尚未接注册表）
+		bool g_autoStart = false;     // 开机自启动的真实状态：启动时从注册表读取，切换时写注册表
 		// 角标用的小号字体。单独建而不是复用正文，是因为字号必须小一档；
 		// 建失败时退回正文的字体，只是角标会显得偏大
 		HFONT g_timeFont = nullptr;
+
+		// ---------- 开机自启动（HKCU\Software\Microsoft\Windows\CurrentVersion\Run） ----------
+		// 只写当前用户的 Run 键，不需要管理员权限。值名固定 ClipVault，数据是带引号的 exe 路径。
+		constexpr const wchar_t* kAutoStartKeyPath = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+		constexpr const wchar_t* kAutoStartValueName = L"ClipVault";
+
+		// 当前 exe 的完整路径；失败返回空串。缓冲区不够就翻倍再来
+		std::wstring currentExePath()
+		{
+			std::wstring buffer(MAX_PATH, L'\0');
+			for (;;)
+			{
+				const DWORD length = GetModuleFileNameW(nullptr, buffer.data(), static_cast<DWORD>(buffer.size()));
+				if (length == 0)
+					return {};
+				if (length < buffer.size())
+				{
+					buffer.resize(length);
+					return buffer;
+				}
+				buffer.resize(buffer.size() * 2);
+			}
+		}
+
+		// Run 键里要写的数据："C:\...\clipvault.exe"（带引号，路径带空格时命令行才不会被拆开）
+		std::wstring autoStartCommand()
+		{
+			const std::wstring path = currentExePath();
+			if (path.empty())
+				return {};
+			return L"\"" + path + L"\"";
+		}
+
+		// 写 / 删 Run 键值。返回是否成功；关闭时值不存在也算成功。
+		bool writeAutoStart(bool enable)
+		{
+			if (enable)
+			{
+				const std::wstring command = autoStartCommand();
+				if (command.empty())
+					return false;
+				HKEY key = nullptr;
+				if (RegCreateKeyExW(HKEY_CURRENT_USER, kAutoStartKeyPath, 0, nullptr, 0, KEY_SET_VALUE, nullptr, &key, nullptr) != ERROR_SUCCESS)
+					return false;
+				const LSTATUS status = RegSetValueExW(key, kAutoStartValueName, 0, REG_SZ,
+					reinterpret_cast<const BYTE*>(command.c_str()),
+					static_cast<DWORD>((command.size() + 1) * sizeof(wchar_t)));
+				RegCloseKey(key);
+				return status == ERROR_SUCCESS;
+			}
+
+			HKEY key = nullptr;
+			const LSTATUS openStatus = RegOpenKeyExW(HKEY_CURRENT_USER, kAutoStartKeyPath, 0, KEY_SET_VALUE, &key);
+			if (openStatus != ERROR_SUCCESS)
+				return openStatus == ERROR_FILE_NOT_FOUND;   // 键不存在 = 本来就没启用
+			const LSTATUS status = RegDeleteValueW(key, kAutoStartValueName);
+			RegCloseKey(key);
+			return status == ERROR_SUCCESS || status == ERROR_FILE_NOT_FOUND;
+		}
+
+		// 启动时读真实状态：Run 键里有 ClipVault 值就算已启用。
+		// 如果值指向的不是当前 exe（程序被挪过位置），顺手校正成当前路径，免得登录时启动旧位置失败
+		bool readAutoStart()
+		{
+			DWORD size = 0;
+			const LSTATUS queryStatus = RegGetValueW(HKEY_CURRENT_USER, kAutoStartKeyPath, kAutoStartValueName,
+				RRF_RT_REG_SZ, nullptr, nullptr, &size);
+			if (queryStatus != ERROR_SUCCESS || size == 0)
+				return false;
+
+			std::wstring value(size / sizeof(wchar_t), L'\0');
+			if (RegGetValueW(HKEY_CURRENT_USER, kAutoStartKeyPath, kAutoStartValueName,
+				RRF_RT_REG_SZ, nullptr, value.data(), &size) != ERROR_SUCCESS)
+				return false;
+			while (!value.empty() && value.back() == L'\0')
+				value.pop_back();
+
+			if (value != autoStartCommand())
+				writeAutoStart(true);   // 校正；写失败就维持原值，状态仍算已启用
+			return true;
+		}
 
 		// UTF-8 → UTF-16。
 		// 显式传长度而不是 -1，免得函数把结尾的 '\0' 也算进去还要额外处理。
@@ -278,6 +380,7 @@ namespace clipvault::platform::win32
 			int top = 0;
 			int bottom = 0;
 			contentBounds(hwnd, top, bottom);
+			top += kListTopGap;
 
 			const int available = bottom - top;
 			const int stride = g_itemHeight + kItemGap;
@@ -296,6 +399,7 @@ namespace clipvault::platform::win32
 			int top = 0;
 			int bottom = 0;
 			contentBounds(hwnd, top, bottom);
+			top += kListTopGap;
 
 			const int available = bottom - top;
 			const int stride = g_itemHeight + kItemGap;
@@ -315,6 +419,7 @@ namespace clipvault::platform::win32
 			int top = 0;
 			int bottom = 0;
 			contentBounds(hwnd, top, bottom);
+			top += kListTopGap;
 
 			const int stride = g_itemHeight + kItemGap;
 			if (stride <= 0 || y < top || y >= bottom)
@@ -357,6 +462,7 @@ namespace clipvault::platform::win32
 			int top = 0;
 			int bottom = 0;
 			contentBounds(hwnd, top, bottom);
+			top += kListTopGap;
 
 			int left = 0;
 			int right = 0;
@@ -378,9 +484,9 @@ namespace clipvault::platform::win32
 			const RECT row = rowRectFor(hwnd, index);
 
 			RECT r{};
-			r.left = row.right + kActionCenterOffset;
+			r.left = row.right + kActionLeftOffset;
 			r.right = r.left + kActionSize;
-			r.top = row.top + (g_itemHeight - kActionSize) / 2;
+			r.top = row.top + (g_itemHeight - kActionSize) / 2 + kActionTopOffset;
 			r.bottom = r.top + kActionSize;
 			return r;
 		}
@@ -398,82 +504,44 @@ namespace clipvault::platform::win32
 			return r;
 		}
 
-		// 画一个五角星。filled 为真填金色实心，否则只描一圈灰蓝
+		// 列表右侧动作图标（星标 / 垃圾桶）用的图标字体：Segoe MDL2 Assets，Windows 10/11 自带
+		HFONT g_iconFont = nullptr;
+
+		// 用图标字体把一个字形居中画进 box。
+		// 字体本身带 ClearType 抗锯齿，比 1px 的 Polygon / Rectangle 手绘边缘干净得多；
+		// 进函数前把字体、颜色、背景模式都换好，回来再恢复，调用方不用操心
+		void drawIconGlyph(HDC hdc, const RECT& box, wchar_t codepoint, COLORREF color)
+		{
+			HFONT oldFont = static_cast<HFONT>(SelectObject(hdc, g_iconFont));
+			const COLORREF oldColor = SetTextColor(hdc, color);
+			const int oldMode = SetBkMode(hdc, TRANSPARENT);
+
+			const wchar_t text[2] = { codepoint, L'\0' };
+			RECT r = box;
+			DrawTextW(hdc, text, -1, &r,
+				DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+			SetBkMode(hdc, oldMode);
+			SetTextColor(hdc, oldColor);
+			SelectObject(hdc, oldFont);
+		}
+
+		// 画一个五角星。filled 为真画实心（已收藏），否则画空心描边。
+		// 字形来自 Segoe MDL2 Assets：E735 = 实心星，E734 = 空心星
 		void drawStar(HDC hdc, const RECT& box, bool filled)
 		{
-			const int cx = (box.left + box.right) / 2;
-			const int cy = (box.top + box.bottom) / 2;
-			const int outer = (box.right - box.left) / 2;
-			const int inner = outer * 2 / 5;
-
-			// 从正上方开始，每 36° 取一个点，外接圆和外接圆交替，共 10 个顶点
-			POINT star[10];
-			for (int i = 0; i < 10; ++i)
-			{
-				const double angle = -kPi / 2.0 + i * kPi / 5.0;
-				const int radius = (i % 2 == 0) ? outer : inner;
-				star[i].x = cx + static_cast<LONG>(radius * std::cos(angle) + 0.5);
-				star[i].y = cy + static_cast<LONG>(radius * std::sin(angle) + 0.5);
-			}
-
-			if (filled)
-			{
-				HBRUSH brush = CreateSolidBrush(kStarFilledColor);
-				HPEN pen = CreatePen(PS_NULL, 0, RGB(0, 0, 0));
-				HBRUSH oldBrush = static_cast<HBRUSH>(SelectObject(hdc, brush));
-				HPEN oldPen = static_cast<HPEN>(SelectObject(hdc, pen));
-				Polygon(hdc, star, 10);
-				SelectObject(hdc, oldBrush);
-				SelectObject(hdc, oldPen);
-				DeleteObject(brush);
-				DeleteObject(pen);
-			}
-			else
-			{
-				HPEN pen = CreatePen(PS_SOLID, 1, kStarOutlineColor);
-				// HOLLOW_BRUSH 是系统库存对象，不归我们删
-				HBRUSH oldBrush = static_cast<HBRUSH>(SelectObject(hdc, GetStockObject(HOLLOW_BRUSH)));
-				HPEN oldPen = static_cast<HPEN>(SelectObject(hdc, pen));
-				Polygon(hdc, star, 10);
-				SelectObject(hdc, oldBrush);
-				SelectObject(hdc, oldPen);
-				DeleteObject(pen);
-			}
+			drawIconGlyph(hdc, box,
+				filled ? static_cast<wchar_t>(0xE735) : static_cast<wchar_t>(0xE734),
+				filled ? kStarFilledColor : kStarOutlineColor);
 		}
 
 		// 重建列表缓存（定义在下面，这里先声明：toggleFavorite 要用到它）
 		void rebuildRows(clipvault::core::ClipStore& store, HWND hwnd);
 
-		// 画一个小垃圾桶：提手 + 盖子 + 上宽下窄的梯形桶身。
-		// 只用线条勾勒，和系统图标观感接近
+		// 画一个小垃圾桶：Segoe MDL2 Assets 的 E74D 字形（桶盖、提手、桶身、三条竖线一体）
 		void drawTrash(HDC hdc, const RECT& box, COLORREF color)
 		{
-			HPEN pen = CreatePen(PS_SOLID, 1, color);
-			HBRUSH oldBrush = static_cast<HBRUSH>(SelectObject(hdc, GetStockObject(HOLLOW_BRUSH)));
-			HPEN oldPen = static_cast<HPEN>(SelectObject(hdc, pen));
-
-			const int left = box.left;
-			const int top = box.top;
-			const int right = box.right;
-			const int bottom = box.bottom;
-
-			// 提手
-			Rectangle(hdc, left + 5, top, right - 5, top + 2);
-
-			// 盖子
-			Rectangle(hdc, left + 2, top + 2, right - 2, top + 4);
-
-			// 桶身
-			POINT body[4];
-			body[0] = { left + 3, top + 5 };
-			body[1] = { right - 3, top + 5 };
-			body[2] = { right - 4, bottom };
-			body[3] = { left + 4, bottom };
-			Polygon(hdc, body, 4);
-
-			SelectObject(hdc, oldBrush);
-			SelectObject(hdc, oldPen);
-			DeleteObject(pen);
+			drawIconGlyph(hdc, box, static_cast<wchar_t>(0xE74D), color);
 		}
 
 		// 切换某一条的收藏状态。
@@ -619,12 +687,96 @@ namespace clipvault::platform::win32
 			contentBounds(hwnd, top, bottom);
 			int left = 0, right = 0;
 			contentX(hwnd, left, right);
-			constexpr int kRowHeight = 24;
+			constexpr int kRowHeight = 36;   // 设置项行高（卡片化后一行 36px）
 			top = top + 4;
-			return RECT{left, top + kRowHeight * index , right, top + 20 + kRowHeight * index};
+			return RECT{ left, top + kRowHeight * index, right, top + kRowHeight * (index + 1) };
 		}
 
-		// 画顶部切换栏。选中的 tab 用正文色 + 下方短横线，未选中用浅灰
+		// 竖向线性渐变（GDI GradientFill，需要链接 msimg32.lib）。
+		// 纯 GDI 画不出真的 alpha，玻璃感是"顶部亮 → 底部稍深"的渐变 + 描边 / 高光模拟的
+		void fillVerticalGradient(HDC hdc, const RECT& rc, COLORREF topColor, COLORREF bottomColor)
+		{
+			TRIVERTEX verts[2]{};
+			verts[0].x = rc.left;
+			verts[0].y = rc.top;
+			verts[0].Red = static_cast<COLOR16>(GetRValue(topColor) * 257);
+			verts[0].Green = static_cast<COLOR16>(GetGValue(topColor) * 257);
+			verts[0].Blue = static_cast<COLOR16>(GetBValue(topColor) * 257);
+			verts[1].x = rc.right;
+			verts[1].y = rc.bottom;
+			verts[1].Red = static_cast<COLOR16>(GetRValue(bottomColor) * 257);
+			verts[1].Green = static_cast<COLOR16>(GetGValue(bottomColor) * 257);
+			verts[1].Blue = static_cast<COLOR16>(GetBValue(bottomColor) * 257);
+
+			GRADIENT_RECT grad{ 0, 1 };
+			GradientFill(hdc, verts, 2, &grad, 1, GRADIENT_FILL_RECT_V);
+		}
+
+		// 窗口底色：四角颜色 + 两个三角形线性插值，得到"左上亮、右下深"的对角柔光。
+		// 两个三角形共用左上→右下这条对角线，边上的颜色连续；
+		// 相比纯竖向渐变，横竖两个方向都有明暗过渡，更像玻璃面上的光
+		void fillGlassBackdrop(HDC hdc, const RECT& rc)
+		{
+			auto makeVertex = [](TRIVERTEX& v, LONG x, LONG y, COLORREF c)
+			{
+				v.x = x;
+				v.y = y;
+				v.Red = static_cast<COLOR16>(GetRValue(c) * 257);
+				v.Green = static_cast<COLOR16>(GetGValue(c) * 257);
+				v.Blue = static_cast<COLOR16>(GetBValue(c) * 257);
+			};
+
+			TRIVERTEX verts[4]{};
+			makeVertex(verts[0], rc.left,  rc.top,    kBgTopLeft);
+			makeVertex(verts[1], rc.right, rc.top,    kBgTopRight);
+			makeVertex(verts[2], rc.right, rc.bottom, kBgBottomRight);
+			makeVertex(verts[3], rc.left,  rc.bottom, kBgBottomLeft);
+
+			GRADIENT_TRIANGLE tris[2]{ {0, 1, 2}, {0, 2, 3} };
+			GradientFill(hdc, verts, 4, tris, 2, GRADIENT_FILL_TRIANGLE);
+		}
+
+		// 一张"玻璃"卡片：向下投影 + 圆角内竖向渐变 + 1px 浅蓝描边。
+		// 渐变靠"圆角区域裁剪 + GradientFill 填矩形"实现（GDI 的刷子画不出圆角渐变）。
+		// 会临时改裁剪区和 GDI 对象，返回前都恢复好，调用方不用管
+		void drawGlassCard(HDC hdc, const RECT& rect, int radius, COLORREF topColor, COLORREF bottomColor)
+		{
+			// 投影：同一形状往下错 kCardShadowOffset 像素，画在卡片下面
+			RECT shadow = rect;
+			shadow.top += kCardShadowOffset;
+			shadow.bottom += kCardShadowOffset;
+			HBRUSH shadowBrush = CreateSolidBrush(kCardShadowColor);
+			HPEN shadowPen = CreatePen(PS_NULL, 0, RGB(0, 0, 0));
+			HBRUSH oldBrush = static_cast<HBRUSH>(SelectObject(hdc, shadowBrush));
+			HPEN oldPen = static_cast<HPEN>(SelectObject(hdc, shadowPen));
+			RoundRect(hdc, shadow.left, shadow.top, shadow.right, shadow.bottom, radius, radius);
+			SelectObject(hdc, oldBrush);
+			SelectObject(hdc, oldPen);
+			DeleteObject(shadowBrush);
+			DeleteObject(shadowPen);
+
+			// 圆角内的渐变：把圆角裁剪区与现有裁剪区求交，填完恢复
+			const int saved = SaveDC(hdc);
+			HRGN rgn = CreateRoundRectRgn(rect.left, rect.top, rect.right + 1, rect.bottom + 1, radius, radius);
+			if (rgn != nullptr)
+			{
+				ExtSelectClipRgn(hdc, rgn, RGN_AND);
+				fillVerticalGradient(hdc, rect, topColor, bottomColor);
+				DeleteObject(rgn);
+			}
+			RestoreDC(hdc, saved);
+
+			// 1px 描边：空心刷 + 实线笔；空心刷是系统库存对象，不归我们删
+			HPEN borderPen = CreatePen(PS_SOLID, 1, kCardBorderColor);
+			HBRUSH oldBorderBrush = static_cast<HBRUSH>(SelectObject(hdc, GetStockObject(HOLLOW_BRUSH)));
+			HPEN oldBorderPen = static_cast<HPEN>(SelectObject(hdc, borderPen));
+			RoundRect(hdc, rect.left, rect.top, rect.right, rect.bottom, radius, radius);
+			SelectObject(hdc, oldBorderPen);
+			SelectObject(hdc, oldBorderBrush);
+			DeleteObject(borderPen);
+		}
+
+		// 画顶部切换栏。选中的 tab 垫一块浅色圆角胶囊、文字用正文色；未选中只有浅灰文字
 		void paintTabBar(HDC hdc, HWND hwnd)
 		{
 			HFONT oldFont = static_cast<HFONT>(SelectObject(hdc, g_font));
@@ -635,48 +787,28 @@ namespace clipvault::platform::win32
 				RECT tab = tabRectFor(hwnd, i);
 				const bool selected = (static_cast<int>(g_currentView) == i);
 
+				if (selected)
+				{
+					// 浅色胶囊：比背景亮一档，加 1px 细描边，像玻璃面上的一小块高光
+					RECT pill = tab;
+					pill.top += 1;
+					pill.bottom -= 1;
+					HBRUSH pillBrush = CreateSolidBrush(kTabPillColor);
+					HPEN pillPen = CreatePen(PS_SOLID, 1, kTabPillBorderColor);
+					HBRUSH oldPillBrush = static_cast<HBRUSH>(SelectObject(hdc, pillBrush));
+					HPEN oldPillPen = static_cast<HPEN>(SelectObject(hdc, pillPen));
+					RoundRect(hdc, pill.left, pill.top, pill.right, pill.bottom,
+						kTabBarHeight, kTabBarHeight);
+					SelectObject(hdc, oldPillBrush);
+					SelectObject(hdc, oldPillPen);
+					DeleteObject(pillBrush);
+					DeleteObject(pillPen);
+				}
+
 				SetTextColor(hdc, selected ? kTextColor : kHintColor);
 				DrawTextW(hdc, tabTitle(i), -1, &tab,
 					DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-
-				if (selected)
-				{
-					const int lineWidth = 18;
-					const int cx = (tab.left + tab.right) / 2;
-
-					RECT line{};
-					line.left = cx - lineWidth / 2;
-					line.right = cx + lineWidth / 2;
-					line.top = tab.bottom - 3;
-					line.bottom = tab.bottom - 1;
-
-					HBRUSH brush = CreateSolidBrush(kTextColor);
-					FillRect(hdc, &line, brush);
-					DeleteObject(brush);
-				}
 			}
-
-			SelectObject(hdc, oldFont);
-		}
-
-		// 空视图的占位文字，和列表的空状态同一种风格
-		void paintPlaceholder(HDC hdc, HWND hwnd, const wchar_t* text)
-		{
-			int top = 0;
-			int bottom = 0;
-			contentBounds(hwnd, top, bottom);
-
-			int left = 0;
-			int right = 0;
-			contentX(hwnd, left, right);
-
-			HFONT oldFont = static_cast<HFONT>(SelectObject(hdc, g_font));
-			SetBkMode(hdc, TRANSPARENT);
-			SetTextColor(hdc, kHintColor);
-
-			RECT area{ left, top, right, bottom };
-			DrawTextW(hdc, text, -1, &area,
-				DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
 			SelectObject(hdc, oldFont);
 		}
@@ -911,40 +1043,75 @@ namespace clipvault::platform::win32
 			contentBounds(hwnd, top, bottom);
 			int left = 0, right = 0;
 			contentX(hwnd, left, right);
-			RECT rect;
 			HFONT oldFont = static_cast<HFONT>(SelectObject(hdc, g_font));
 			SetBkMode(hdc, TRANSPARENT);
 
-			const std::wstring text = L"当前快捷键：" + g_hotkeyMods + L" + " + g_hotkeyKey;
-			rect = settingsRowRect(hwnd, 0);
-			SetTextColor(hdc, kTextColor);
-			DrawTextW(hdc, text.c_str(), -1, &rect,
-				DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX);
-						
-			HBRUSH brush = CreateSolidBrush(RGB(255, 0, 0));
-			FrameRect(hdc, &rect, brush);   // 只描边，不填充
+			// ---------- 白色卡片容器（4 行设置项） ----------
+			const RECT firstRow = settingsRowRect(hwnd, 0);
+			const RECT lastRow = settingsRowRect(hwnd, kSettingsAutostartRow);
+			RECT card{ firstRow.left, firstRow.top, lastRow.right, lastRow.bottom };
 
-			rect = settingsRowRect(hwnd, 1);
-			SetTextColor(hdc, kTextColor);
-			DrawTextW(hdc, L"打开数据目录", -1, &rect,
-    			DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+			// 玻璃卡片：投影 + 圆角内竖向渐变（上近白、下略蓝）+ 1px 浅蓝描边
+			drawGlassCard(hdc, card, 8, kCardTopColor, kCardBottomColor);
 
-			rect = settingsRowRect(hwnd, 2);
-			SetTextColor(hdc, kTextColor);
-			DrawTextW(hdc, L"打开设置文件", -1, &rect,
-    			DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+			// 行间分隔线：浅色 1px，左右各缩进 12
+			HBRUSH dividerBrush = CreateSolidBrush(kScrollTrackColor);
+			for (int i = 1; i <= kSettingsAutostartRow; ++i)
+			{
+				RECT row = settingsRowRect(hwnd, i);
+				RECT line{ left + 12, row.top, right - 12, row.top + 1 };
+				FillRect(hdc, &line, dividerBrush);
+			}
+			DeleteObject(dividerBrush);
 
-			// 开机自启动：左侧文字，右侧复选框（目前只做界面，不接注册表逻辑）
-			rect = settingsRowRect(hwnd, kSettingsAutostartRow);
+			// 文本行的左右内边距
+			constexpr int kRowPadX = 12;
+
+			// ---------- 第 0 行：当前快捷键（左标签，右值） ----------
+			RECT row = settingsRowRect(hwnd, 0);
+			RECT label = row;
+			label.left += kRowPadX;
+			label.right -= kRowPadX;
 			SetTextColor(hdc, kTextColor);
-			DrawTextW(hdc, L"开机自启动", -1, &rect,
+			DrawTextW(hdc, L"当前快捷键", -1, &label,
+				DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+			const std::wstring value = g_hotkeyMods + L" + " + g_hotkeyKey;
+			SetTextColor(hdc, kHintColor);
+			DrawTextW(hdc, value.c_str(), -1, &label,
+				DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+			// ---------- 第 1、2 行：数据入口（右侧小箭头） ----------
+			const wchar_t* entryLabels[2] = { L"打开数据目录", L"打开设置文件" };
+			for (int i = 0; i < 2; ++i)
+			{
+				RECT r = settingsRowRect(hwnd, i + 1);
+				r.left += kRowPadX;
+				r.right -= kRowPadX;
+
+				SetTextColor(hdc, kTextColor);
+				DrawTextW(hdc, entryLabels[i], -1, &r,
+					DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+				SetTextColor(hdc, kHintColor);
+				DrawTextW(hdc, L"›", -1, &r,
+					DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+			}
+
+			// ---------- 第 3 行：开机自启动 ----------
+			row = settingsRowRect(hwnd, kSettingsAutostartRow);
+			RECT autoLabel = row;
+			autoLabel.left += kRowPadX;
+			autoLabel.right -= kRowPadX;
+			SetTextColor(hdc, kTextColor);
+			DrawTextW(hdc, L"开机自启动", -1, &autoLabel,
 				DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
 			const int boxSize = kSettingsCheckboxSize;
 			RECT box{};
-			box.right = rect.right;
+			box.right = row.right - kRowPadX;
 			box.left = box.right - boxSize;
-			box.top = (rect.top + rect.bottom - boxSize) / 2;
+			box.top = (row.top + row.bottom - boxSize) / 2;
 			box.bottom = box.top + boxSize;
 
 			HBRUSH boxBrush = CreateSolidBrush(kTextColor);
@@ -955,25 +1122,22 @@ namespace clipvault::platform::win32
 			{
 				// 勾选态：画一个两段折线的勾，2px 的笔
 				HPEN tickPen = CreatePen(PS_SOLID, 2, kTextColor);
-				HPEN oldPen = static_cast<HPEN>(SelectObject(hdc, tickPen));
+				HPEN oldTickPen = static_cast<HPEN>(SelectObject(hdc, tickPen));
 				MoveToEx(hdc, box.left + 3, box.top + 8, nullptr);
 				LineTo(hdc, box.left + 7, box.top + 12);
 				LineTo(hdc, box.left + 13, box.top + 4);
-				SelectObject(hdc, oldPen);
+				SelectObject(hdc, oldTickPen);
 				DeleteObject(tickPen);
 			}
 
-			// 左下角「退出 ClipVault」按钮
+			// ---------- 左下角「退出 ClipVault」：玻璃圆角按钮 ----------
 			RECT exitRect = settingsExitRect(hwnd);
-			HBRUSH exitBrush = CreateSolidBrush(kTextColor);
-			FrameRect(hdc, &exitRect, exitBrush);
-			DeleteObject(exitBrush);
+			drawGlassCard(hdc, exitRect, 8, kCardTopColor, kCardBottomColor);
 			SetTextColor(hdc, kTextColor);
 			DrawTextW(hdc, L"退出 ClipVault", -1, &exitRect,
 				DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
 			SelectObject(hdc, oldFont);
-			DeleteObject(brush);
 		}
 
 		void openSettingsEntry(int index)
@@ -1091,6 +1255,12 @@ namespace clipvault::platform::win32
 					DeleteObject(g_timeFont);
 				}
 				g_timeFont = nullptr;
+				// 图标字体同理：可能是自建的，也可能退回到了正文字体
+				if (g_iconFont != nullptr && g_iconFont != g_font)
+				{
+					DeleteObject(g_iconFont);
+				}
+				g_iconFont = nullptr;
 
 				// 字体此时没被任何 DC 选着（绘制时换回过旧字体），可以安全删除。
 				// GetStockObject 拿到的系统字体不归我们管，g_fontOwned 用来区分。
@@ -1235,12 +1405,9 @@ namespace clipvault::platform::win32
 					clientRect.right, clientRect.bottom);
 				HBITMAP oldBackBuffer = static_cast<HBITMAP>(SelectObject(hdc, backBuffer));
 
-				// 整片铺淡蓝，这就是窗口底色。
-				// 不再画内层柔白主框 —— 白色交给每条记录的卡片，
-				// 露出来的蓝就是卡片之间的间隙和四周留边
-				HBRUSH outerBrush = CreateSolidBrush(kOuterColor);
-				FillRect(hdc, &clientRect, outerBrush);
-				DeleteObject(outerBrush);
+				// 整片铺竖向渐变：顶部亮、底部略深，这就是窗口底色。
+				// 白色交给每条记录的卡片，露出来的渐变蓝就是卡片之间的间隙和四周留边
+				fillGlassBackdrop(hdc, clientRect);
 
 				// ---------- 顶部切换栏 ----------
 				paintTabBar(hdc, hwnd);
@@ -1273,6 +1440,7 @@ namespace clipvault::platform::win32
 				int contentTop = 0;
 				int contentBottom = 0;
 				contentBounds(hwnd, contentTop, contentBottom);
+				contentTop += kListTopGap;   // 第一张卡片和 tab 栏之间留一点空隙
 
 				// 文本只在左侧这一段里折行，右侧 kTimeSlotWidth 是信息列。
 				// 窗口加宽了，文本区宽度保持和加宽前一致
@@ -1338,15 +1506,6 @@ namespace clipvault::platform::win32
 					contentLeft - kCardPadding, contentTop,
 					contentRight + kCardPadding, contentBottom);
 
-				// 卡片用的三档刷子和空画笔：整轮复用，循环外各建一次。
-				// 必须选一支 PS_NULL 画笔，否则每张卡片会被描一圈黑边。
-				HBRUSH cardBrush = CreateSolidBrush(kCardColor);
-				HBRUSH hoverBrush = CreateSolidBrush(kCardHoverColor);
-				HBRUSH pressedBrush = CreateSolidBrush(kCardPressedColor);
-				HPEN cardPen = CreatePen(PS_NULL, 0, RGB(0, 0, 0));
-				SelectObject(hdc, cardBrush);
-				SelectObject(hdc, cardPen);
-
 				for (std::size_t i = 0; i < count; ++i)
 				{
 					// 屏幕上的第 i 条对应 g_rows 里的 firstRow + i。
@@ -1363,14 +1522,6 @@ namespace clipvault::platform::win32
 
 					// 先铺卡片，再画文字。顺序反了卡片会盖住刚画好的字。
 					// 卡片比文字矩形四周各外扩 kCardPadding，文字才有内边距感。
-					// 按下优先于悬停：按住时鼠标一定停在这一条上，该显示更深的那档
-					HBRUSH brush = cardBrush;
-					if (index == g_pressedIndex)
-						brush = pressedBrush;
-					else if (index == g_hoverIndex)
-						brush = hoverBrush;
-					SelectObject(hdc, brush);
-
 					// 卡片横跨整行（含右侧信息列），而文本矩形只占左边那一段，
 					// 所以卡片边界取 contentRight，不能用 row.right
 					RECT block{};
@@ -1378,9 +1529,22 @@ namespace clipvault::platform::win32
 					block.top = row.top - kCardPadding;
 					block.right = contentRight + kCardPadding;
 					block.bottom = row.bottom + kCardPadding;
-					RoundRect(hdc,
-						block.left, block.top, block.right, block.bottom,
-						kCardRadius, kCardRadius);
+
+					// 按下优先于悬停：按住时鼠标一定停在这一条上，该显示更深的那档。
+					// 三档状态各是一对"上亮下略蓝"的渐变色，画成玻璃卡片（投影 + 渐变 + 描边）
+					COLORREF topColor = kCardTopColor;
+					COLORREF bottomColor = kCardBottomColor;
+					if (index == g_pressedIndex)
+					{
+						topColor = kCardPressedTopColor;
+						bottomColor = kCardPressedBottomColor;
+					}
+					else if (index == g_hoverIndex)
+					{
+						topColor = kCardHoverTopColor;
+						bottomColor = kCardHoverBottomColor;
+					}
+					drawGlassCard(hdc, block, kCardRadius, topColor, bottomColor);
 
 					// DT_WORDBREAK 在给定高度内自动折行，超出的行直接被裁掉；
 					// DT_NOPREFIX 让 '&' 原样显示，否则会被当成加速键前缀吃掉
@@ -1408,10 +1572,10 @@ namespace clipvault::platform::win32
 					// 星标和垃圾桶并排在信息列里、纵向居中
 					if (index == g_hoverIndex)
 					{
-						const int iconTop = row.top + (g_itemHeight - kActionSize) / 2;
+						const int iconTop = row.top + (g_itemHeight - kActionSize) / 2 + kActionTopOffset;
 
 						RECT star{};
-						star.left = row.right + kActionCenterOffset;
+						star.left = row.right + kActionLeftOffset;
 						star.top = iconTop;
 						star.right = star.left + kActionSize;
 						star.bottom = star.top + kActionSize;
@@ -1426,13 +1590,8 @@ namespace clipvault::platform::win32
 					}
 				}
 
-				// 恢复选中对象和裁剪区。删刷子之前必须先让它们不再被选中
+				// 恢复选中对象和裁剪区
 				RestoreDC(hdc, savedDc);
-
-				DeleteObject(cardBrush);
-				DeleteObject(hoverBrush);
-				DeleteObject(pressedBrush);
-				DeleteObject(cardPen);
 
 				// ---------- 滚动条 ----------
 				// 只在内容放不下时显示。滑块位置按像素比例算，和条目序号无关，
@@ -1742,8 +1901,13 @@ namespace clipvault::platform::win32
 					RECT r = settingsRowRect(hwnd, kSettingsAutostartRow);
 					if (PtInRect(&r, pt))
 					{
-						// 自启动逻辑还没接：先只切换界面上的勾选状态
-						g_autoStart = !g_autoStart;
+						// 切换真实的开机自启动：写 / 删 HKCU\...\Run 下的 ClipVault 值。
+						// 写失败就保持界面状态不变，免得显示成已启用其实没写进去
+						const bool want = !g_autoStart;
+						if (writeAutoStart(want))
+							g_autoStart = want;
+						else
+							std::printf("[autostart] write failed\n");
 						InvalidateRect(hwnd, nullptr, FALSE);
 					}
 					ReleaseCapture();
@@ -1930,6 +2094,7 @@ namespace clipvault::platform::win32
 
 				// 顶部一段返回 HTCAPTION，等于告诉系统"这里是标题栏"，
 				// 按住拖动、光标变化全部由系统接管。这段在外观上没有痕迹。
+				// 范围是 kMargin + kDragBarHeight（6+12=18），拖动栏压小后布局也跟着上移了
 				if (pt.y >= 0 && pt.y < kMargin + kDragBarHeight)
 				{
 					return HTCAPTION;
@@ -1997,6 +2162,9 @@ namespace clipvault::platform::win32
 		const AppConfig config = loadConfig(configPath);
 		g_hotkeyMods = config.hotkeyMods;
 		g_hotkeyKey = config.hotkeyKey;
+
+		// 开机自启动的真实状态以注册表为准；值指向旧路径时顺手校正
+		g_autoStart = readAutoStart();
 
 		// 取当前进程实例句柄，注册窗口类和创建窗口都要它
 		HINSTANCE instance = GetModuleHandleW(nullptr);
@@ -2107,6 +2275,16 @@ namespace clipvault::platform::win32
 			L"Microsoft YaHei UI");
 		if (g_timeFont == nullptr)
 			g_timeFont = g_font;
+
+		// 动作图标字体：Segoe MDL2 Assets（Windows 10/11 自带的图标字体），字号跟图标矩形一样；
+		// 建失败就退回正文字体，至少不拿空句柄
+		g_iconFont = CreateFontW(
+			-kActionSize, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+			DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+			CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
+			L"Segoe MDL2 Assets");
+		if (g_iconFont == nullptr)
+			g_iconFont = g_font;
 
 		// 先把库里已有的记录读进来。必须在 UpdateWindow 之前：
 		// UpdateWindow 会立刻发一次 WM_PAINT，缓存没准备好首帧就是空的

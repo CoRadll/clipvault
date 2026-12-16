@@ -12,7 +12,7 @@ namespace clipvault::core
     // 首部空白要去掉，因为 normalize() 只去尾部，库里存的字符串开头
     // 可能还带着缩进或空行。
     //
-    // maxBytes 由调用方给（窗口层传 300）。core 不认识"窗口"这个概念，
+    // maxBytes 由调用方给（窗口层传 100）。core 不认识"窗口"这个概念，
     // 所以这里不收常量，只收参数。
     std::string preparePreview(const std::string& text, std::size_t maxBytes);
 }

@@ -53,7 +53,7 @@ CI：每次 push 到 main 会在 `windows-latest` 上构建并跑测试。
 - **M0 工程基线** ✅ 能编译、能测试、CI 能跑
 - **M1 能日常使用** ✅ 复制 → 热键唤出 → 列表看到 → 点一条写回 → 托盘常驻
 - **M2 好用** ✅ 滚动、时间小字、收藏数据层、星标、垃圾桶；关键词过滤已砍掉
-- **M3 完整可发布** 🔄 进行中，**项目在 M3 收口，不再有 M4**
+- **M3 完整可发布** 🔄 主体完成（M3-1 ~ M3-7 已做）；**M3-8 发布待做**，由用户单独进行
 
 M3 的验收标准：一个没装过任何开发环境的人，下载 zip → 解压 → 双击 → 不报缺 DLL → 热键唤出 → 复制内容出现在列表 → 星标收藏 → 切到收藏视图能看见 → 在设置里改热键 → 窗口位置下次不变 → 数据在 `%LOCALAPPDATA%\ClipVault\`，删掉该目录即彻底清理。
 
@@ -80,7 +80,7 @@ M3 分八块，按顺序做：
 | textPreview | core | 完成，11 个用例（去首部空白 + UTF-8 边界截断） |
 | clipRecord | core | 完成（字段定义） |
 | clipStore | core | 完成，9 个用例（insert / trimTo / recent） |
-| mainWindow | platform/win32 | 窗口、拖动、圆角、双色背景完成 |
+| mainWindow | platform/win32 | 窗口（无边框圆角、顶部拖动条带 `kDragBarHeight=12`、可拖命中 y<18）、双缓冲绘制、仿玻璃背景与卡片、滚动完成 |
 | clipboardReader | platform/win32 | 监听 + 读取 + 归一化 + 入库完成 |
 | CI | `.github/workflows/ci.yml` | 构建 + 跑测试 |
 | 收藏库 | core | 完成：并进 `ClipStore`，`favorite` / `unfavorite` / `favorites` / `remove`，用例在 `tests/test_favorites.cpp` |
@@ -90,45 +90,49 @@ M3 分八块，按顺序做：
 | 单实例 | platform/win32 | 完成：命名互斥体，第二个实例只唤起已有窗口 |
 | 滚动 | platform/win32 | 完成：像素滚动 + 右侧细滚动条（只指示、不可拖），滚轮一格 60px |
 | 时间角标 | core + platform | 完成：`last_used_at` 分档（刚刚 / 分钟 / 小时 / 昨天 / 月日），右侧独立信息列 9px 浅灰 |
-| 动作图标 | platform/win32 | 星标完成（悬停显示、点击切换、实心灰）；垃圾桶（悬停显示、点击彻底删除） |
+| 动作图标 | platform/win32 | 完成：Segoe MDL2 Assets 字形（E734 空心星 / E735 实心星 / E74D 垃圾桶），14px、右对齐、纵向居中后下移 4px，悬停显示；点击切换收藏 / 彻底删除 |
 | toUtf8 | core | 完成，8 个用例（UTF-16 码元 → 码点 → UTF-8 字节；含代理对、两种孤立代理、高代理后跟普通字符） |
 | 数据目录 | platform/win32（`main.cpp`） | 完成：`%LOCALAPPDATA%\ClipVault\clips.db`，目录创建、UTF-16→UTF-8、打开失败弹 `MessageBoxW` |
 | config | platform/win32 | 完成：`config.ini` 读写，缺字段回退默认；文件不存在时启动生成一份默认配置 |
 | hotkey | core | 完成，11 个用例：配置字符串 ↔ `MOD_*` + VK，含大小写/空格、F1–F12、数字键、非法输入回退 |
 | 窗口位置 | platform/win32 | 完成：启动从配置恢复、越界夹回主屏工作区、退出时保存 |
-| 视图框架 | platform/win32 | 完成：`g_currentView`（列表 / 收藏 / 设置），顶部 tab 切换，收藏与设置先占位；唤出回到列表 |
-| 设置视图 | platform/win32 | 完成：只读态（当前快捷键、数据入口）、编辑态（修饰键最多 2 个、主键选择、实时预览、高亮/禁用）、确定（注册新 id 成功再注销旧 id、写回 `config.ini`、占用红字提示）；恢复默认不做 |
+| 视图框架 | platform/win32 | 完成：`g_currentView`（列表 / 收藏 / 设置），顶部 tab 胶囊切换；列表与收藏共用 `g_rows`（按视图取数据源），切视图重建 |
+| 设置视图 | platform/win32 | 完成：只读态卡片（当前快捷键、打开数据目录/设置文件、开机自启动复选框、左下角「退出 ClipVault」）；编辑态（修饰键最多 2 个、主键网格、实时预览）；确定（新 id 先注册成功再注销旧 id、写回 `config.ini`、占用红字提示）；恢复默认不做 |
+| 收藏视图 | platform/win32 | 完成：`favorites()` 数据源、点击写回全文、星标取消收藏、垃圾桶按内容彻底删除；与列表共用绘制、滚动与命中逻辑 |
+| 图标资源 | res/ | 完成：`clipvault.ico`（16~256 多尺寸）+ `clipvault.rc`（ID 101 图标、`VS_VERSION_INFO` 0.1.0）；窗口类 / 窗口 / 托盘使用自有图标 |
+| 开机自启动 | platform/win32 | 完成：`HKCU\...\Run` 值 `ClipVault`；启动读状态、勾选写/删值、旧路径自动校正、写失败保持界面状态 |
+| 历史上限 | core | `kClipLimit = 200`（clips 上限；favorites 不设上限） |
 
 ## 下一步
 
-M3-4 已完成（2026-12-16）：设置视图只读态 + 编辑态（修饰键最多 2 个、主键选择、实时预览、高亮/禁用）+ 确定（注册回滚、写回 `config.ini`、占用红字提示）。「恢复默认」不做——可变配置只有热键和窗口位置，没必要。下一步是 M3-5 收藏视图。
-
-### 每块完成后的动作
-
-跑 `build.bat test` → 手动验证本块行为 → 更新本文件「模块状态」→ 再进下一块。不攒到最后一起测。
+M3-1 ~ M3-7 已完成（2026-12-16 ~ 12-17），**只剩 M3-8 发布**，用户会单独做：Release preset + `/MT`、版本号对齐、README 重写、手动打 zip 发 GitHub Release。发布前的代码/配置准备步骤已列给用户（release preset、`/MT`、`project(... VERSION 0.1.0)` 与 rc 对齐、README 重写、`dumpbin /dependents` 验证）。
 
 ### 已知风险
 
-- `src/platform/win32/mainWindow.cpp` 现在 1275 行，M3-3 / M3-4 / M3-5 都改它，是回归最集中的地方
+- `src/platform/win32/mainWindow.cpp` 现在两千多行，绘制、命中、滚动、设置、自启动全在里面，是回归最集中的地方
 - M3-4 注册热键的顺序：先注册新 id，成功才注销旧 id；失败保留旧热键并提示「已占用」
+- 布局量是单一来源：改 `kDragBarHeight` / `kListTopGap` 等要保证绘制、`hitTestRow`、`rowRectFor`、`maxScrollPx`、`visibleRowCount` 同步（都从 `contentBounds` 推导）
+- `config.ini` 是 UTF-16 LE 带 BOM，手改别存成 UTF-8（踩坑 18）
 
-### 实现收藏视图时要记得
+### 收藏视图实现备忘
 
-- 收藏视图里取消收藏传 content，不是 id；`unfavorite` 接口就是按内容删的
-- `clips.id` 和 `favorites.id` 各自自增，列表行必须记住来源
-- 删除语义已定为「彻底删除」（clips 行 + favorites 同内容）
+- 取消收藏传 content 不是 id（`unfavorite` 按内容删）；收藏视图用 `g_currentView == View::Favorites` 分派
+- `ClipRow.content` 存全文（写回 / 取消收藏 / 删除都用它）；`text` 只是预览
+- 删除语义「彻底删除」：`store.remove(content)` 同时删 clips 与 favorites 同内容
 
 ### 当前状态
 
-- `build.bat test` 全绿：79 个用例、156 条断言（含 `modifierBit` / `keyVk` 映射测试）
+- `build.bat test` 全绿：80 个用例、159 条断言（含 `modifierBit` / `keyVk` 映射测试，以及按内容删除的新用例）
 - 数据库固定在 `%LOCALAPPDATA%\ClipVault\clips.db`；配置在同一目录的 `config.ini`
+- 历史上限 `kClipLimit = 200`；列表预览截断 `kPreviewBytes = 100`
+- 开机自启动写 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 的 `ClipVault` 值（带引号 exe 路径），启动读状态、旧路径自动校正
 - 热键从 `config.ini` 读，注册失败回退 `Ctrl+Alt+V`，默认也被占用时弹框提示
 - 程序为 GUI 子系统，启动不弹控制台；调试时把 `main.cpp` 的 `kShowConsole` 改为 `true`
 - SQLite 开了 WAL + `synchronous=NORMAL`，点击收藏 / 删除 / 写回不再因 fsync 卡顿
 
 ### 关键词过滤的去向
 
-原计划在收藏之前，已决定砍掉：剪贴板是临时保管，长期保存靠收藏，100 条上限加上滚动够用。理由和触发条件见 `DECISIONS.md` U7。
+原计划在收藏之前，已决定砍掉：剪贴板是临时保管，长期保存靠收藏，200 条上限加上滚动够用。理由和触发条件见 `DECISIONS.md` U7。
 
 M2 的验收标准：日常用起来不用回翻文档，也不会误操作。
 
@@ -142,9 +146,8 @@ M2 的验收标准：日常用起来不用回翻文档，也不会误操作。
 
 - **窗口总在最前**（`WS_EX_TOPMOST`）会挡住其他窗口，调试时不方便 —— 保留，未列入 M3
 - **`SetForegroundWindow` 可能被前台锁拒绝**：实测目前可用，但没有处理失败的情况 —— 保留，未列入 M3
-- **预览截断长度**：`kPreviewBytes` 是 300，对中文约 100 字，远超两行能显示的量 —— M3-7 处理
-- **时间小字与图标重叠**：信息列里时间右对齐、图标居中，悬停时两者会叠在一起 —— M3-7 处理
-- **托盘图标还是系统默认**：现在用 `IDI_APPLICATION` 占位 —— M3-6 处理
+- **已解决（M3-6 / M3-7）**：托盘图标已换自有图标；`kPreviewBytes` 已改 100；时间与图标重叠已通过图标改小、右对齐、下移解决
+- **M3-8 发布未做**：Release preset、`/MT`、版本号、README、zip / GitHub Release，由用户单独进行
 - **`config.ini` 编码**：程序写出的是 UTF-16 LE 带 BOM。Win32 profile API 不认 UTF-8 BOM，用户用会转成 UTF-8 的编辑器手改后，配置会全部读不到、回退默认 —— 见踩坑 18
 
 ## 踩过的坑
@@ -164,7 +167,11 @@ M2 的验收标准：日常用起来不用回翻文档，也不会误操作。
 13. 双击后什么都没出现，事件日志里是 `ucrtbased.dll` + 异常 `0x80000003` → 两个实例同时写同一个 `clips.db`，其中一方拿到 `SQLITE_BUSY`，`insert()` 抛的异常在 `WM_CLIPBOARDUPDATE` 里没接住，穿过消息循环直接 `abort()`（Debug CRT 下表现为断点）。修法：命名互斥体限制单实例 + 剪贴板通知的处理链套 try/catch
 14. Windows 11 上托盘 `NIM_ADD` 成功但图标不显示 → 需要在 `NIM_ADD` 之后补 `NIM_SETVERSION`（值 `NOTIFYICON_VERSION_4`）。声明版本后右键消息从 `WM_RBUTTONUP` 变成 `WM_CONTEXTMENU`，两个都要处理
 15. SQLite 的错误大多是静默的（影响 0 行、类型不匹配都不报错）→ 写收藏数据层时反复踩了六个点：`prepare_v2` 返回值判断成 `SQLITE_DONE`（恒真，每次都进错误分支，应为 `SQLITE_OK`）；两条 SQL 拼进一个字符串，只编译第一条；`finalize` 放在 `step` 之前（顺序应为 `bind → step 存 rc → finalize → 判断 rc`）；漏 `bind` 让参数变 NULL，`WHERE id = NULL` 不匹配任何行但仍返回 `SQLITE_DONE`；`WHERE id = ?1` 却绑了文本，转整数失败当 0；多行字符串拼接漏逗号。**结论：测试是唯一可靠的验证手段**
-16. 删除的顺序不能反 → `remove(id)` 里必须**先删 `favorites`、再删 `clips`**：第一条用子查询从 `clips` 取内容来定位收藏行，顺序反了 `clips` 行已删、子查询返回 NULL，收藏就删不掉
+16. 删除原先按 `clips.id` 查内容再删（必须先删 favorites 再删 clips）→ 后来 `remove` 重构为**按 content 删除**（两表 content 都 UNIQUE），两条 `DELETE ... WHERE content = ?1` 无先后依赖，这个顺序坑不再存在；现在调用方必须传全文，不能传预览文本
 17. 去掉控制台窗口不能只靠 `ShowWindow(SW_HIDE)` → 那只能隐藏已创建的窗口，启动瞬间仍会闪。要从链接子系统上就不分配：`CMakeLists` 加 `/SUBSYSTEM:WINDOWS`，**同时必须加 `/ENTRY:mainCRTStartup`**，否则链接器期望 `WinMain` 而找不到入口
 18. 手改 `config.ini` 后配置不生效 → 编辑器把文件存成了 UTF-8 with BOM（`EF BB BF`）。Win32 profile API 不认 BOM，把 BOM 当成段名的第一个字符，`[window]` 匹配不上，所有字段静默回退默认。**现象是「改了配置、重启、毫无变化」，不报错**。验证方法：`[System.IO.File]::ReadAllBytes($cfg)[0..2]` 看是否 `EF BB BF`。规避：用程序自己生成的文件（UTF-16 LE），用手写 UTF-8 的编辑器（VS Code 等）编辑时选「另存为 UTF-16 LE」
 19. 列表分支自己算 `contentTop` 把 tab 栏盖住 → 加顶部 tab 栏后 `contentBounds` 下移了，但 `WM_PAINT` 的列表分支里还有一份本地 `contentTop = kMargin + kDragBarHeight`，卡片从 y=38 开始画，正好盖住 38–62 的 tab 栏。空库时看不出来，一有数据 tab 整条消失。**布局量只留一个来源**——重复算的副本不会跟着工具函数改；测试全绿也看不出 UI 坑，只能靠截图
+20. `WNDCLASSW` 没有 `hIconSm` 字段 → 要用小图标只能换成 `WNDCLASSEXW` + `RegisterClassExW`（记得填 `wc.cbSize = sizeof(wc)`）；创建窗口后再 `WM_SETICON` 设一遍大/小图标
+21. `.rc` 里 `IDI_CLIPVAULT_ICON ICON "clipvault.ico"` 的宏没有展开，资源名被存成了字符串，`FindResource` 按数字 101 找不到 → `.rc` 里直接写数字 `101 ICON "clipvault.ico"`（C++ 侧仍用 `resource.h` 的 `IDI_CLIPVAULT_ICON`），改完用 `FindResource` / `WM_GETICON` 验证
+22. 圆角卡片画渐变不能直接 `GradientFill` 矩形 → 先 `CreateRoundRectRgn` + `ExtSelectClipRgn(hdc, rgn, RGN_AND)` 裁剪，`SaveDC`/`RestoreDC` 包住；`GradientFill` 需要链接 `msimg32`
+23. `kListTopGap` 只加在 `WM_PAINT` 会让点击命中、滚动边界错位 → 必须同时加在 `hitTestRow`、`rowRectFor`、`maxScrollPx`、`visibleRowCount`，都从同一个 `contentBounds` + 偏移推出来
