@@ -63,7 +63,7 @@ namespace clipvault::core
 		};
 
 		// 执行一条带单个 int64 参数的写语句。
-		// 收藏、取消收藏、删除里重复的那套 prepare → bind → step → finalize 收口在这里，
+		// 收藏、取消收藏里重复的那套 prepare → bind → step → finalize 收口在这里，
 		// 各函数只管拼 SQL。what 用来拼错误消息，标明是哪条语句出的错。
 		//
 		// 注意 step 的结果必须先存下来，finalize 之后再判断 —— 语句释放后就不能再用了。
@@ -74,6 +74,22 @@ namespace clipvault::core
 				throw std::runtime_error(std::string(what) + " prepare failed: " + sqlite3_errmsg(db));
 
 			sqlite3_bind_int64(stmt, 1, id);
+			const int rc = sqlite3_step(stmt);
+			sqlite3_finalize(stmt);
+
+			if (rc != SQLITE_DONE)
+				throw std::runtime_error(std::string(what) + " failed: " + sqlite3_errmsg(db));
+		}
+
+		// 执行一条带单个文本参数的写语句。按内容删除用。
+		// SQLITE_TRANSIENT：让 SQLite 自己拷贝一份，调用返回后原字符串就释放也没关系。
+		void execWriteWithText(sqlite3* db, const char* sql, const std::string& text, const char* what)
+		{
+			sqlite3_stmt* stmt = nullptr;
+			if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) != SQLITE_OK)
+				throw std::runtime_error(std::string(what) + " prepare failed: " + sqlite3_errmsg(db));
+
+			sqlite3_bind_text(stmt, 1, text.c_str(), -1, SQLITE_TRANSIENT);
 			const int rc = sqlite3_step(stmt);
 			sqlite3_finalize(stmt);
 
@@ -409,24 +425,21 @@ namespace clipvault::core
 		return records;
 	}
 
-	void ClipStore::remove(std::int64_t id)
+	void ClipStore::remove(const std::string& content)
 	{
 		Transaction transaction(db_);
 
-		// 两条删除必须同进同退，否则会出现「列表里删了、收藏里还在」或者反过来。
-		//
-		// 先删 favorites：这句要用子查询从 clips 那一行取内容来定位，
-		// 顺序反过来的话 clips 行已经没了，子查询返回 NULL，收藏就删不掉
-		execWriteWithId(db_,
-			"DELETE FROM favorites WHERE content = (SELECT content FROM clips WHERE id = ?1)",
-			id, "remove: favorite");
+		// 按内容删：两表的 content 都是 UNIQUE，同内容一起删就是「彻底删除」。
+		// 两条语句都按 content 定位，不再依赖 clips 的 id，先后顺序也无所谓；
+		// 收藏条目即便已经滑出 clips，也能在 favorites 里找到并删掉。
+		execWriteWithText(db_,
+			"DELETE FROM favorites WHERE content = ?1",
+			content, "remove: favorite");
+		execWriteWithText(db_,
+			"DELETE FROM clips WHERE content = ?1",
+			content, "remove: clip");
 
-		// 再删 clips 自己
-		execWriteWithId(db_,
-			"DELETE FROM clips WHERE id = ?1",
-			id, "remove: clip");
-
-		// id 不存在时两条都影响 0 行，不抛异常，照常提交
+		// content 不存在时两条都影响 0 行，不抛异常，照常提交
 		transaction.commit();
 	}
 }

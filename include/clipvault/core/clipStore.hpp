@@ -34,9 +34,11 @@ namespace clipvault::core
         void favorite(std::int64_t id);
         void unfavorite(const char* content);
 
-        // 删除一条记录：从 clips 删掉，同时把 favorites 里同内容的收藏也删掉。
-        // 语义是「彻底删除」，免得出现「列表里删了、收藏里还在」
-        void remove(std::int64_t id);
+        // 按内容彻底删除：clips 和 favorites 里同内容的一起删掉。
+        // 两表的 content 都是 UNIQUE，内容才是两个视图共通的键；
+        // 不按 id 删是因为 clips.id 和 favorites.id 各自自增，两套编号不能混用。
+        // content 不存在时静默不做任何事（影响 0 行照常提交）
+        void remove(const std::string& content);
 
         // 收藏列表，按最近使用时间倒序。UI 暂时没用到，
         // 留给以后的收藏视图和现在的单元测试

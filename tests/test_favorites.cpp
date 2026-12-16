@@ -154,15 +154,7 @@ TEST_CASE("删除：clips 里对应记录消失，其他记录不受影响")
 	tick();
 	store.insert("gamma");
 
-	std::int64_t betaId = 0;
-	for (const auto& record : store.recent(10))
-	{
-		if (record.content == "beta")
-			betaId = record.id;
-	}
-	REQUIRE(betaId != 0);
-
-	store.remove(betaId);
+	store.remove("beta");
 
 	const auto after = store.recent(10);
 	REQUIRE(after.size() == 2);
@@ -179,20 +171,20 @@ TEST_CASE("删除：已收藏的条目会被同时从 favorites 清掉")
 	store.favorite(id);
 	REQUIRE(store.favorites().size() == 1);
 
-	store.remove(id);
+	store.remove("hello");
 
 	REQUIRE(store.recent(10).empty());
 	REQUIRE(store.favorites().empty());
 }
 
-TEST_CASE("删除：删不存在的 id 不抛异常")
+TEST_CASE("删除：删不存在的内容不抛异常")
 {
 	clipvault::core::ClipStore store(kMemoryDb);
 	store.insert("hello");
 
-	REQUIRE_NOTHROW(store.remove(999));
+	REQUIRE_NOTHROW(store.remove("no such content"));
 
-	// 不存在的 id 不该影响任何数据
+	// 不存在的内容不该影响任何数据
 	REQUIRE(store.recent(10).size() == 1);
 	REQUIRE(store.favorites().empty());
 }
@@ -204,22 +196,39 @@ TEST_CASE("删除：未收藏的条目不会误删 favorites")
 	store.insert("delete me");
 
 	std::int64_t keepId = 0;
-	std::int64_t deleteId = 0;
 	for (const auto& record : store.recent(10))
 	{
 		if (record.content == "keep me")
 			keepId = record.id;
-		else
-			deleteId = record.id;
 	}
 	REQUIRE(keepId != 0);
-	REQUIRE(deleteId != 0);
 
 	store.favorite(keepId);
-	store.remove(deleteId);
+	store.remove("delete me");
 
 	REQUIRE(store.recent(10).size() == 1);
 	REQUIRE(store.recent(10)[0].content == "keep me");
 	REQUIRE(store.favorites().size() == 1);
 	REQUIRE(store.favorites()[0].content == "keep me");
+}
+
+TEST_CASE("删除：收藏条目滑出 clips 后仍能按内容删掉")
+{
+	clipvault::core::ClipStore store(kMemoryDb);
+	store.insert("hello");
+	tick();
+	const auto id = store.recent(10)[0].id;
+	store.favorite(id);
+	tick();
+	store.insert("newer");
+
+	store.trimTo(1);
+	REQUIRE(store.recent(10).size() == 1);
+	REQUIRE(store.recent(10)[0].content == "newer");
+	REQUIRE(store.favorites().size() == 1);
+
+	store.remove("hello");
+
+	REQUIRE(store.favorites().empty());
+	REQUIRE(store.recent(10).size() == 1);
 }

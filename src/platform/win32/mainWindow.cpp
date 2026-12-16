@@ -224,8 +224,12 @@ namespace clipvault::platform::win32
 		int g_pressedSettingsRow = -1;
 		bool g_settingsEditing = false;
 		int g_pressedSettingsButton = -1;
+		int g_pressedSettingsButtonIndex = -1;
+		int g_pressedSettingsButtonKind = -1;
+		int g_activeHotkeyId = 1;
 		unsigned int g_editMods = clipvault::core::kDefaultMods;   // 编辑中的修饰键位掩码
 		unsigned int g_editKey  = clipvault::core::kDefaultKey;    // 编辑中的主键 VK
+		std::wstring g_hotkeyError;   // 编辑态里显示的注册失败原因，空串 = 没有提示
 		// 角标用的小号字体。单独建而不是复用正文，是因为字号必须小一档；
 		// 建失败时退回正文的字体，只是角标会显得偏大
 		HFONT g_timeFont = nullptr;
@@ -505,7 +509,11 @@ namespace clipvault::platform::win32
 
 			try
 			{
-				store.remove(g_rows[index].id);
+				// 删除按内容匹配（两表 content 都 UNIQUE）。g_rows 里只有预览文本，
+				// 要回 clips 表按 id 取全文再删 —— 不能把截断过的预览传进去
+				const std::string content = store.contentById(g_rows[index].id);
+				if (!content.empty())
+					store.remove(content);
 
 				// 列表少了一条，缓存、滚动上限、悬停都要跟着更新
 				rebuildRows(store, hwnd);
@@ -846,11 +854,24 @@ namespace clipvault::platform::win32
 			// 确定 / 取消按钮
 			RECT confirm = settingsConfirmRect(hwnd);
 			FrameRect(hdc, &confirm, brush);
+			SetTextColor(hdc, g_editMods == 0 ? kHintColor : kTextColor);
 			DrawTextW(hdc, L"确定", -1, &confirm,
 				DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
+			// 注册失败提示：红字一行，放在按钮上方
+			if (!g_hotkeyError.empty())
+			{
+				int left = 0, right = 0;
+				contentX(hwnd, left, right);
+				RECT errorRect{ left, confirm.top - 24, right, confirm.top - 4 };
+				SetTextColor(hdc, RGB(200, 60, 60));
+				DrawTextW(hdc, g_hotkeyError.c_str(), -1, &errorRect,
+					DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+			}
+
 			RECT cancel = settingsCancelRect(hwnd);
 			FrameRect(hdc, &cancel, brush);
+			SetTextColor(hdc, kTextColor);
 			DrawTextW(hdc, L"取消", -1, &cancel,
 				DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
@@ -927,6 +948,10 @@ namespace clipvault::platform::win32
 			g_pressedOnTrash = false;
 			g_settingsEditing = false;
 			g_pressedSettingsRow = -1;
+			g_pressedSettingsButtonIndex = -1;
+			g_pressedSettingsButtonKind = -1;
+			g_pressedSettingsButton = -1;
+			g_hotkeyError.clear();
 
 			InvalidateRect(hwnd, nullptr, FALSE);
 		}
@@ -982,7 +1007,7 @@ namespace clipvault::platform::win32
 				RemoveClipboardFormatListener(hwnd);
 				// 注销热键。不注销的话这个组合键会被一个已经不存在的窗口占着，
 				// 直到进程完全退出
-				UnregisterHotKey(hwnd, kHotkeyId);
+				UnregisterHotKey(hwnd, g_activeHotkeyId);
 				// 先把托盘图标摘掉，否则进程退出后任务栏会留一个点不动的残影
 				removeTrayIcon(hwnd);
 				// 兜底：万一是在按住鼠标的状态下窗口被关掉，
@@ -1075,7 +1100,7 @@ namespace clipvault::platform::win32
 
 			case WM_HOTKEY:
 				// 热键唤出。这里的 wParam 是注册时给的 id，不是虚拟键
-				if (wParam == kHotkeyId)
+				if (wParam == g_activeHotkeyId)
 				{
 					// 隐藏期间列表可能已经变了（隐藏时照样收剪贴板通知，
 					// 但 WM_PAINT 不会触发），所以唤出前重建一次，保证看到的是最新的
@@ -1459,6 +1484,8 @@ namespace clipvault::platform::win32
 				g_pressedTab = -1;
 				g_pressedSettingsRow = -1;
 				g_pressedSettingsButton = -1;
+				g_pressedSettingsButtonKind = -1;
+				g_pressedSettingsButtonIndex = -1;
 				if (g_hoverIndex != kNoHover)
 				{
 					g_hoverIndex = kNoHover;
@@ -1488,14 +1515,49 @@ namespace clipvault::platform::win32
 					if(g_settingsEditing)
 					{
 						RECT cancel = settingsCancelRect(hwnd);
-						if (PtInRect(&cancel, pt))
+						RECT confirm = settingsConfirmRect(hwnd);
+						if(PtInRect(&confirm, pt))
+						{
+							if(g_editMods == 0)
+								return 0;
+							g_pressedSettingsButton = 0;
+							SetCapture(hwnd);
+							return 0;
+						}
+						else if (PtInRect(&cancel, pt))
 						{
 							g_pressedSettingsButton = 1;
 							SetCapture(hwnd);
+							return 0;
 						}
-						return 0;
+						else
+						{
+							RECT r;
+							for(int index = 0; index < 4; index++)
+							{
+								r = settingsModifierRect(hwnd, index);
+								if (PtInRect(&r, pt))
+								{
+									g_pressedSettingsButtonKind = 0;
+									g_pressedSettingsButtonIndex = index;
+									SetCapture(hwnd);
+									return 0;
+								}
+							}
+							for(int index = 0; index < 48; index++)
+							{
+								r = settingsKeyRect(hwnd, index);
+								if (PtInRect(&r, pt))
+								{
+									g_pressedSettingsButtonKind = 1;
+									g_pressedSettingsButtonIndex = index;
+									SetCapture(hwnd);
+									return 0;
+								}
+							}
+							return 0;
+						}
 					}
-					
 					for(int i = 0; i <= kSettingsEntryCount; i++)
 					{
 						RECT r = settingsRowRect(hwnd, i);
@@ -1585,6 +1647,7 @@ namespace clipvault::platform::win32
 					if (PtInRect(&r, pt))
 					{
 						g_settingsEditing = true;
+						g_hotkeyError.clear();
 						const clipvault::core::Hotkey hk =
     						clipvault::core::parseHotkey(g_hotkeyMods, g_hotkeyKey);
 						g_editMods = hk.mods;
@@ -1605,15 +1668,95 @@ namespace clipvault::platform::win32
 						if(pressed == 1)
 						{
 							g_settingsEditing = false;
+							g_hotkeyError.clear();
         					InvalidateRect(hwnd, nullptr, FALSE);
 						}
 						else
 						{
+							const int newId = (g_activeHotkeyId == 1) ? 2 : 1;
+							const clipvault::core::Hotkey current =
+								clipvault::core::parseHotkey(g_hotkeyMods, g_hotkeyKey);
 
+							if (current.key == g_editKey && current.mods == g_editMods)
+							{
+								// 组合没变：不重新注册，直接回到只读态
+								g_settingsEditing = false;
+								g_hotkeyError.clear();
+								InvalidateRect(hwnd, nullptr, FALSE);
+							}
+							else if (RegisterHotKey(hwnd, newId, g_editMods, g_editKey))
+							{
+								// 新组合先注册成功，再注销旧的，避免两头落空
+								UnregisterHotKey(hwnd, g_activeHotkeyId);
+								g_activeHotkeyId = newId;
+								g_hotkeyKey = clipvault::core::formatKey(g_editKey);
+								g_hotkeyMods = clipvault::core::formatModifiers(g_editMods);
+
+								// 立刻写回 config.ini：新的热键 + 当前窗口位置
+								RECT windowRect{};
+								GetWindowRect(hwnd, &windowRect);
+								clipvault::platform::win32::AppConfig saved;
+								saved.windowX = windowRect.left;
+								saved.windowY = windowRect.top;
+								saved.hotkeyMods = g_hotkeyMods;
+								saved.hotkeyKey = g_hotkeyKey;
+								if (!clipvault::platform::win32::saveConfig(g_configPath, saved))
+									std::printf("[config] save failed\n");
+
+								g_settingsEditing = false;
+								g_hotkeyError.clear();
+								InvalidateRect(hwnd, nullptr, FALSE);
+							}
+							else
+							{
+								// 注册失败：旧热键原样保留，留在编辑态给出提示
+								const DWORD error = GetLastError();
+								g_hotkeyError = (error == ERROR_HOTKEY_ALREADY_REGISTERED)
+									? L"该组合已被占用"
+									: L"热键注册失败";
+								InvalidateRect(hwnd, nullptr, FALSE);
+							}
 						}
 					}
 					ReleaseCapture();
 					return 0;
+				}
+				else if(g_pressedSettingsButtonKind != -1)
+				{
+					int kind = g_pressedSettingsButtonKind;
+					int index = g_pressedSettingsButtonIndex;
+					g_pressedSettingsButtonKind = -1;
+					g_pressedSettingsButtonIndex = -1;
+					RECT r = (kind == 0)?
+						settingsModifierRect(hwnd,index):
+						settingsKeyRect(hwnd,index);
+					const POINT pt{ GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+					
+					if (PtInRect(&r, pt))
+					{
+						if(kind == 0)
+						{
+							int count = (g_editMods & clipvault::core::kModControl ? 1 : 0)
+								+ (g_editMods & clipvault::core::kModShift   ? 1 : 0)
+								+ (g_editMods & clipvault::core::kModAlt     ? 1 : 0)
+								+ (g_editMods & clipvault::core::kModWin     ? 1 : 0);
+							unsigned int bit = clipvault::core::modifierBit(index);
+
+							if((g_editMods & bit) != 0)
+								g_editMods = g_editMods & (~bit);
+							else if((g_editMods & bit) == 0 && count < 2)
+								g_editMods = g_editMods | bit;
+							else;
+						}
+						else
+							g_editKey = clipvault::core::keyVk(index);
+						
+						// 改了草稿，之前的「占用」提示就过期了
+						g_hotkeyError.clear();
+						InvalidateRect(hwnd, nullptr, FALSE);
+						ReleaseCapture();
+						return 0;
+					}
 				}
 
 				if (g_currentView != View::List)
