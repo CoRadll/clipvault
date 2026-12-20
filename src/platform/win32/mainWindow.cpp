@@ -776,6 +776,97 @@ namespace clipvault::platform::win32
 			DeleteObject(borderPen);
 		}
 
+		// 把预览文本手工折成最多 maxLines 行（行间插 '\n'，交给 DrawTextW 按原样分行画）。
+		// 为什么不用 DT_WORDBREAK 自己折：GDI 只在空格/词边界断行，遇到比一整行还宽的连续串
+		// （长英文单词、路径、URL）不会拆开，超出 textRight 的部分会被裁掉，后面的内容也不显示。
+		// 这里用 GetTextExtentExPointW 量出每行能放多少字符，然后按字符边界贪心填满每一行：
+		//   - 不优先在空格处断行；英文单词被劈开是可接受的，信息密度优先
+		//   - 原文的 '\r' / '\n' 当硬换行，吃一整行
+		//   - 不把 UTF-16 代理对劈开
+		std::wstring wrapPreviewText(HDC hdc, const std::wstring& text, int maxWidth, std::size_t maxLines)
+		{
+			if (text.empty() || maxWidth <= 0 || maxLines == 0)
+				return text;
+
+			const auto isSpace = [](wchar_t ch) { return ch == L' ' || ch == L'\t'; };
+			const int limitWidth = maxWidth - 1;   // 留 1px 余量，避免字宽取整后刚好溢出
+			std::wstring out;
+			std::size_t pos = 0;
+			std::size_t lineCount = 0;
+
+			while (pos < text.size() && lineCount < maxLines)
+			{
+				if (lineCount > 0)
+					out.push_back(L'\n');
+
+				// 从 pos 到下一个硬换行之间的那一段
+				std::size_t hardEnd = pos;
+				while (hardEnd < text.size() && text[hardEnd] != L'\r' && text[hardEnd] != L'\n')
+					++hardEnd;
+
+				if (hardEnd == pos)
+				{
+					// 行首就是换行符：出一个空行（和原来 DT_WORDBREAK 的表现一致）
+					if (text[pos] == L'\r' && pos + 1 < text.size() && text[pos + 1] == L'\n')
+						pos += 2;
+					else
+						++pos;
+					++lineCount;
+					continue;
+				}
+
+				int fit = 0;
+				SIZE extent{};
+				GetTextExtentExPointW(hdc, text.c_str() + pos,
+					static_cast<int>(hardEnd - pos), limitWidth, &fit, nullptr, &extent);
+				if (fit < 0)
+					fit = 0;
+				std::size_t end = pos + static_cast<std::size_t>(fit);
+				if (end > hardEnd)
+					end = hardEnd;
+
+				if (end < hardEnd)
+				{
+					// 按字符硬断：别切到 UTF-16 代理对
+					if (end > pos && text[end] >= 0xDC00 && text[end] <= 0xDFFF)
+						--end;
+					if (end <= pos)
+						end = pos + 1;
+				}
+
+				out.append(text, pos, end - pos);
+				pos = end;
+
+				if (pos == hardEnd)
+				{
+					// 这一行正好把到硬换行的内容吃完了：跳过换行符
+					if (pos < text.size())
+					{
+						if (text[pos] == L'\r' && pos + 1 < text.size() && text[pos + 1] == L'\n')
+							pos += 2;
+						else
+							++pos;
+					}
+				}
+				else
+				{
+					// 行尾正好断在空格/制表符前：下一行别以这些空白开头（保持信息密度）
+					while (pos < hardEnd && isSpace(text[pos]))
+						++pos;
+					if (pos >= hardEnd && pos < text.size())
+					{
+						// 余下全是空白被跳过了：把这个硬换行也吃掉，免得下一行多出一个空行
+						if (text[pos] == L'\r' && pos + 1 < text.size() && text[pos + 1] == L'\n')
+							pos += 2;
+						else
+							++pos;
+					}
+				}
+				++lineCount;
+			}
+			return out;
+		}
+
 		// 画顶部切换栏。选中的 tab 垫一块浅色圆角胶囊、文字用正文色；未选中只有浅灰文字
 		void paintTabBar(HDC hdc, HWND hwnd)
 		{
@@ -1546,10 +1637,12 @@ namespace clipvault::platform::win32
 					}
 					drawGlassCard(hdc, block, kCardRadius, topColor, bottomColor);
 
-					// DT_WORDBREAK 在给定高度内自动折行，超出的行直接被裁掉；
-					// DT_NOPREFIX 让 '&' 原样显示，否则会被当成加速键前缀吃掉
-					DrawTextW(hdc, g_rows[index].text.c_str(), -1, &row,
-						DT_LEFT | DT_TOP | DT_WORDBREAK | DT_NOPREFIX);
+					// 手工折行（最多两行，见 wrapPreviewText）。折好后不能再给 DrawTextW 传
+					// DT_WORDBREAK：那样它会把折好的长串行再按词边界重排，把超长单词又推走。
+					// 这里只保留 DT_NOPREFIX（'&' 不当加速键前缀）让 DrawTextW 按我们插的 '\n' 画
+					const std::wstring wrapped = wrapPreviewText(hdc, g_rows[index].text, textRight - contentLeft, 2);
+					DrawTextW(hdc, wrapped.c_str(), -1, &row,
+						DT_LEFT | DT_TOP | DT_NOPREFIX);
 
 					// 角标：右上角的相对时间。只换字体和颜色，不影响正文
 					SelectObject(hdc, g_timeFont);
