@@ -53,7 +53,7 @@ CI：每次 push 到 main 会在 `windows-latest` 上构建并跑测试。
 - **M0 工程基线** ✅ 能编译、能测试、CI 能跑
 - **M1 能日常使用** ✅ 复制 → 热键唤出 → 列表看到 → 点一条写回 → 托盘常驻
 - **M2 好用** ✅ 滚动、时间小字、收藏数据层、星标、垃圾桶；关键词过滤已砍掉
-- **M3 完整可发布** 🔄 发布准备中：M3-1 ~ M3-7 已完成；构建配置、README、zip 发布包已完成（2026-12-21）；干净环境验收与 GitHub Release 待做
+- **M3 完整可发布** ✅ 已完成：M3-1 ~ M3-8 全部完成，0.1.0 于 2026-12-21 发布（GitHub Release `v0.1.0`）
 
 M3 的验收标准：一个没装过任何开发环境的人，下载 zip → 解压 → 双击 → 不报缺 DLL → 热键唤出 → 复制内容出现在列表 → 星标收藏 → 切到收藏视图能看见 → 在设置里改热键 → 窗口位置下次不变 → 数据在 `%LOCALAPPDATA%\ClipVault\`，删掉该目录即彻底清理。
 
@@ -68,7 +68,7 @@ M3 分八块，按顺序做：
 | M3-5 | 收藏视图 | M3-3 | 切换入口、`favorites()` 数据源、行来源标识、取消收藏与删除语义对齐 |
 | M3-6 | 图标资源 | — | 多尺寸 `.ico` + `.rc`，窗口 / 托盘 / 任务栏图标，`VS_VERSION_INFO` |
 | M3-7 | UI 微调 | M3-5、M3-6 | 时间小字与图标重叠、`kPreviewBytes` 冗余截断、同步 `UI-PARAMS.md` |
-| M3-8 | 发布 | 全部 | Release preset + `/MT`、版本号、**手动**打 zip 发 GitHub Release、重写 README（构建配置、README、zip 已完成；干净环境验收与 GitHub Release 待做） |
+| M3-8 | 发布 | 全部 | Release preset + `/MT`、版本号、**手动**打 zip 发 GitHub Release、重写 README（已完成：`v0.1.0` 于 2026-12-21 发布，CI 通过，用户重启验证开机自启正常） |
 
 顺序理由：M3-3 是 M3-4 / M3-5 的共同前置；M3-6 不依赖任何东西，但提前做会打乱视觉收尾，放在 UI 微调前紧挨着；M3-8 必须最后，zip 里要含最终形态。
 
@@ -105,11 +105,11 @@ M3 分八块，按顺序做：
 
 ## 下一步
 
-M3-1 ~ M3-7 已完成（2026-12-16 ~ 12-17），当前处于 **M3-8 发布进行中**：
+M3 已全部完成，0.1.0 于 2026-12-21 发布：https://github.com/CoRadll/clipvault/releases/tag/v0.1.0
 
-- 已完成（2026-12-21）：`release` configure/build preset、`/MT` 静态 CRT（`CMAKE_MSVC_RUNTIME_LIBRARY`，Debug 仍 `/MTd`）、`project(... VERSION 0.1.0)` 与 rc 对齐；Release 构建通过，Release 测试 80 用例、159 断言全绿，`dumpbin /dependents` 只见系统 DLL
-- 已完成（2026-12-21）：用户重写 `README.md`（极简版，含构建与数据位置）并定稿发布包说明 `README.txt`（UTF-8 带 BOM + CRLF）；已打 zip（工作区 `work\clipvault-0.1.0-win64.zip`，742,723 字节）
-- 待做：干净环境解压验收、打 tag（如 `v0.1.0`）并发 GitHub Release 上传该 zip
+- 发布内容：`release` preset + `/MT` 静态 CRT + `project(... VERSION 0.1.0)` 对齐 rc；`README.md` 精简版（含数据位置与构建）；发布包说明 `README.txt`（UTF-8 带 BOM + CRLF）；`work\clipvault-0.1.0-win64.zip`（742,723 字节，SHA-256 `bc7c0289183b1f055f79a78b2900815cc8f7d444ff29a158ad0e178e71378d9a`）已作为 Release 附件上传，与本地 zip 一致
+- 验收：Release 测试 80 用例、159 断言全绿，`dumpbin /dependents` 只见系统 DLL；CI run #19（提交 `1ad8f62`）成功；用户按发布包运行并重启验证开机自启正常
+- 后续：进入日常使用；未签名导致的 SmartScreen「未知发布者」提示不影响功能，把代码签名作为可选项评估
 
 ### 已知风险
 
@@ -129,6 +129,7 @@ M3-1 ~ M3-7 已完成（2026-12-16 ~ 12-17），当前处于 **M3-8 发布进行
 - `build.bat test` 全绿：80 个用例、159 条断言（含 `modifierBit` / `keyVk` 映射测试，以及按内容删除的新用例）
 - Release 构建：`build\release\clipvault.exe`（0.1.0，1,341,440 字节，`-MT` 静态 CRT，依赖仅系统 DLL）；`build\release\clipvault_tests.exe` 同样 80 用例、159 断言全绿
 - 发布包：工作区 `work\clipvault-0.1.0-win64.zip`（742,723 字节），顶层 `clipvault-0.1.0-win64/` 只含 `clipvault.exe`（MD5 `CA019C14AD8A3E34144A54959EA40984`）/ `README.txt` / `LICENSE`；已解压验证结构与哈希
+- 已发布：GitHub Release `v0.1.0`（tag 指向提交 `1ad8f62`，非 draft、非 pre-release）；附件 `clipvault-0.1.0-win64.zip` 的 SHA-256 与本地 zip 一致；CI run #19 success
 - 数据库固定在 `%LOCALAPPDATA%\ClipVault\clips.db`；配置在同一目录的 `config.ini`
 - 历史上限 `kClipLimit = 200`；列表预览截断 `kPreviewBytes = 100`
 - 开机自启动写 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 的 `ClipVault` 值（带引号 exe 路径），启动读状态、旧路径自动校正
@@ -153,7 +154,9 @@ M2 的验收标准：日常用起来不用回翻文档，也不会误操作。
 - **窗口总在最前**（`WS_EX_TOPMOST`）会挡住其他窗口，调试时不方便 —— 保留，未列入 M3
 - **`SetForegroundWindow` 可能被前台锁拒绝**：实测目前可用，但没有处理失败的情况 —— 保留，未列入 M3
 - **已解决（M3-6 / M3-7）**：托盘图标已换自有图标；`kPreviewBytes` 已改 100；时间与图标重叠已通过图标改小、右对齐、下移解决
-- **M3-8 发布进行中**：构建配置、README、zip 已完成；干净环境验收、tag 与 GitHub Release 待做
+- **M3-8 已发布（2026-12-21）**：GitHub Release `v0.1.0` 对应提交 `1ad8f62`，附件与本地 zip 的 SHA-256 一致；用户重启验证开机自启正常
+- **exe 未做代码签名（0.1.0）**：从 Release 下载的 zip/exe 带 Mark-of-the-Web，双击会弹 SmartScreen「未知发布者」；忽略后可正常运行，不影响开机自启（manifest 为 `asInvoker`，自启走 HKCU Run，不经过 SmartScreen 交互）。要消除提示需代码签名证书；临时可对文件「解除锁定」
+- **系统要求 Win10 未实测**：`README.txt` 写 Windows 10 / 11（64 位），实机验收在 Win11
 - **`config.ini` 编码**：程序写出的是 UTF-16 LE 带 BOM。Win32 profile API 不认 UTF-8 BOM，用户用会转成 UTF-8 的编辑器手改后，配置会全部读不到、回退默认 —— 见踩坑 18
 
 ## 踩过的坑
