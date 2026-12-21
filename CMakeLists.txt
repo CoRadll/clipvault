@@ -1,9 +1,13 @@
 cmake_minimum_required(VERSION 3.28)
 set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
-project(clipvault LANGUAGES C CXX)
+project(clipvault VERSION 0.1.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+# 静态链接 CRT（/MT）：Release 版不依赖 VC++ 运行库，zip 解压即用。
+# Debug 用 /MTd 便于调试，所以按配置切换；必须在创建任何 target 之前设置。
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 # SQLite 单独成一个库，core 和测试都要链接它
 add_library(third_party_sqlite3 STATIC external/sqlite3/sqlite3.c)
