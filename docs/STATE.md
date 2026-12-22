@@ -110,6 +110,7 @@ M3 已全部完成，0.1.0 于 2026-12-21 发布：https://github.com/CoRadll/cl
 - 发布内容：`release` preset + `/MT` 静态 CRT + `project(... VERSION 0.1.0)` 对齐 rc；`README.md` 精简版（含数据位置与构建）；发布包说明 `README.txt`（UTF-8 带 BOM + CRLF）；`work\clipvault-0.1.0-win64.zip`（742,723 字节，SHA-256 `bc7c0289183b1f055f79a78b2900815cc8f7d444ff29a158ad0e178e71378d9a`）已作为 Release 附件上传，与本地 zip 一致
 - 验收：Release 测试 80 用例、159 断言全绿，`dumpbin /dependents` 只见系统 DLL；CI run #19（提交 `1ad8f62`）成功；用户按发布包运行并重启验证开机自启正常
 - 后续：进入日常使用；未签名导致的 SmartScreen「未知发布者」提示不影响功能，把代码签名作为可选项评估
+- 2026-12-22：修复列表 / 收藏条目松手校验（补齐 R4）：松开点必须仍在按下时的目标上，否则取消。仅改 `mainWindow.cpp` 的 `WM_LBUTTONUP` 条目分支，尚未重新打 Release 包 / 发版
 
 ### 已知风险
 
@@ -127,6 +128,7 @@ M3 已全部完成，0.1.0 于 2026-12-21 发布：https://github.com/CoRadll/cl
 ### 当前状态
 
 - `build.bat test` 全绿：80 个用例、159 条断言（含 `modifierBit` / `keyVk` 映射测试，以及按内容删除的新用例）
+- 2026-12-22：松手校验修复后 `build.bat test` 全绿（80 用例 / 159 断言，`mainWindow.cpp` 已重编并重新链接）—— 该行为无自动化用例，实机交互由用户复测
 - Release 构建：`build\release\clipvault.exe`（0.1.0，1,341,440 字节，`-MT` 静态 CRT，依赖仅系统 DLL）；`build\release\clipvault_tests.exe` 同样 80 用例、159 断言全绿
 - 发布包：工作区 `work\clipvault-0.1.0-win64.zip`（742,723 字节），顶层 `clipvault-0.1.0-win64/` 只含 `clipvault.exe`（MD5 `CA019C14AD8A3E34144A54959EA40984`）/ `README.txt` / `LICENSE`；已解压验证结构与哈希
 - 已发布：GitHub Release `v0.1.0`（tag 指向提交 `1ad8f62`，非 draft、非 pre-release）；附件 `clipvault-0.1.0-win64.zip` 的 SHA-256 与本地 zip 一致；CI run #19 success

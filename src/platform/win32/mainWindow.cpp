@@ -2126,11 +2126,36 @@ namespace clipvault::platform::win32
 				}
 
 				// 松开时执行动作，按 R4：按下只改视觉，动作放这里。
-				// 这样「按下后把鼠标拖走再松开」等于放弃，不会误触发
+				// 松开点必须仍在按下时的目标上，否则等于放弃（与 tab、设置视图同一语义）：
+				// 星标 / 垃圾桶看是否仍落在那个图标内；正文要求 hitTestRow 仍命中同一行，
+				// 且没滑到该行的星标 / 垃圾桶上（否则按正文会误触发收藏或删除）
 				const bool hasTarget = g_pressedIndex != kNoHover
 					&& g_pressedIndex < g_rows.size();
 
+				bool releaseOnTarget = false;
 				if (hasTarget)
+				{
+					const POINT pt{ GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+					if (g_pressedOnTrash)
+					{
+						RECT trash = trashRectFor(hwnd, g_pressedIndex);
+						releaseOnTarget = PtInRect(&trash, pt) != 0;
+					}
+					else if (g_pressedOnStar)
+					{
+						RECT star = starRectFor(hwnd, g_pressedIndex);
+						releaseOnTarget = PtInRect(&star, pt) != 0;
+					}
+					else
+					{
+						RECT star = starRectFor(hwnd, g_pressedIndex);
+						RECT trash = trashRectFor(hwnd, g_pressedIndex);
+						releaseOnTarget = hitTestRow(hwnd, pt.y) == g_pressedIndex
+							&& !PtInRect(&star, pt) && !PtInRect(&trash, pt);
+					}
+				}
+
+				if (releaseOnTarget)
 				{
 					auto* store = reinterpret_cast<clipvault::core::ClipStore*>(
 						GetWindowLongPtrW(hwnd, GWLP_USERDATA));
