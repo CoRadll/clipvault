@@ -187,6 +187,8 @@ namespace clipvault::platform::win32
 			// 和 text 一样在 rebuildRows 时算好，绘制时不再取系统时间，
 			// 免得每次重绘都重新格式化一遍
 			std::wstring  timeText;
+			// 原始最近使用时间（Unix 毫秒）。定时刷新要重新算 timeText，不能从文案反推
+			std::int64_t lastUsedAt = 0;
 			// 是否已收藏。决定星标画实心还是空心，点击时决定是收藏还是取消
 			bool isFavorite = false;
 			// 全文。写回剪贴板、取消收藏、删除都要用它（text 只是截断过的预览）。
@@ -239,6 +241,11 @@ namespace clipvault::platform::win32
 
 		// 唤出热键的注册 id。组合键本身从 config.ini 读，见 runMainWindow
 		constexpr int kHotkeyId = 1;
+
+		// 时间角标的定时刷新。相对时间是按重建那一刻算的，列表开着不动也得能自己跨档
+		// （「刚刚」→「1分钟前」）。30 秒一次：最坏晚 30 秒跨档，开销可以忽略
+		constexpr UINT_PTR kTimeRefreshTimerId = 1;
+		constexpr UINT kTimeRefreshIntervalMs = 30 * 1000;
 
 		// 托盘图标是否挂成功。
 		// 这个标志决定了窗口能不能隐藏：没有托盘，用户就没有任何入口把窗口叫回来，
@@ -1278,8 +1285,9 @@ namespace clipvault::platform::win32
 			InvalidateRect(hwnd, nullptr, FALSE);
 		}
 
-		// 重建列表缓存。只在三处调用：窗口起来时一次、每次剪贴板入库后一次、
-		// 热键唤出时一次。hwnd 只用来量客户区高度（滚动上限依赖窗口尺寸）
+		// 重建列表缓存：重新查库，生成预览与时间文案。调用点：窗口创建、热键唤出、
+		// 切到列表/收藏视图、剪贴板入库、收藏/取消收藏、删除条目。
+		// hwnd 只用来量客户区高度（滚动上限依赖窗口尺寸）
 		void rebuildRows(clipvault::core::ClipStore& store, HWND hwnd)
 		{
 			g_rows.clear();
@@ -1307,6 +1315,7 @@ namespace clipvault::platform::win32
 					row.content = record.content;
 					row.text = toWide(
 						clipvault::core::preparePreview(record.content, kPreviewBytes));
+					row.lastUsedAt = record.lastUsedAt;
 					row.timeText = toWide(clipvault::core::formatRelativeTime(
 						record.lastUsedAt, nowMs));
 					row.isFavorite = record.isFavorite;
@@ -1326,11 +1335,25 @@ namespace clipvault::platform::win32
 				g_scrollOffsetPx = maxPx;
 		}
 
+		// 定时刷新相对时间角标：只按当前时间重算每条 timeText，不查库，
+		// 也不动滚动、悬停、按下状态。同一屏仍共用一个 nowMs。
+		void refreshRowTimes()
+		{
+			const std::int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+				std::chrono::system_clock::now().time_since_epoch()).count();
+			for (auto& row : g_rows)
+			{
+				row.timeText = toWide(clipvault::core::formatRelativeTime(
+					row.lastUsedAt, nowMs));
+			}
+		}
+
 		LRESULT CALLBACK windowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 		{
 			switch (msg)
 			{
 			case WM_DESTROY:
+				KillTimer(hwnd, kTimeRefreshTimerId);
 				RemoveClipboardFormatListener(hwnd);
 				// 注销热键。不注销的话这个组合键会被一个已经不存在的窗口占着，
 				// 直到进程完全退出
@@ -1458,6 +1481,20 @@ namespace clipvault::platform::win32
 				if (LOWORD(wParam) == WA_INACTIVE && g_trayReady)
 				{
 					ShowWindow(hwnd, SW_HIDE);
+					return 0;
+				}
+				break;
+
+			case WM_TIMER:
+				if (wParam == kTimeRefreshTimerId)
+				{
+					// 隐藏时没人看，且热键唤出本来就会重建；只有列表/收藏视图显示时间角标
+					if (IsWindowVisible(hwnd) &&
+						(g_currentView == View::List || g_currentView == View::Favorites))
+					{
+						refreshRowTimes();
+						InvalidateRect(hwnd, nullptr, FALSE);
+					}
 					return 0;
 				}
 				break;
@@ -2466,6 +2503,11 @@ namespace clipvault::platform::win32
 		// 没托盘的话藏起来就彻底失联，所以那种情况保持显示
 		ShowWindow(hwnd, g_trayReady ? SW_HIDE : SW_SHOW);
 		UpdateWindow(hwnd);         // 触发一次 WM_PAINT，避免首帧空白
+
+		// 常驻定时器：窗口可见时每 30 秒重算一次相对时间。设置失败也只是没有自动刷新
+		// （热键唤出 / 切换视图时仍会重建），不影响其它功能
+		if (SetTimer(hwnd, kTimeRefreshTimerId, kTimeRefreshIntervalMs, nullptr) == 0)
+			std::printf("[timer] SetTimer failed: %lu\n", GetLastError());
 
 		// ---------- 第五步：消息循环 ----------
 		MSG msg{};

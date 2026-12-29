@@ -368,3 +368,11 @@ PRAGMA synchronous = NORMAL;
 - 键：`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`，值名 `ClipVault`，`REG_SZ`，数据为**带引号的当前 exe 完整路径**
 - 启动时 `readAutoStart()` 以注册表为准（无值 → 未勾选）；值存在但路径 ≠ 当前 exe 时自动校正为当前路径
 - 勾选切换先写 / 删注册表（启用 `RegCreateKeyExW` + `RegSetValueExW`；禁用 `RegDeleteValueW`，值不存在算成功）；成功才改界面状态，失败保持原状态并打印日志
+
+### R11. 相对时间角标定时刷新（0.1.2）
+
+列表或收藏视图显示期间，窗口定时器每 30 秒按当前时间重算一遍每行的 `timeText`（同一屏共用一个 `nowMs`）；**只改时间文案，不重新查库**，也不动滚动、悬停、按下状态。窗口隐藏或处于设置视图时不刷新；热键唤出与切换视图仍由 `rebuildRows` 重建。`ClipRow` 因此额外保存原始 `lastUsedAt`。
+
+理由：时间文案原本在重建那一刻算好并缓存，窗口开着不动时「刚刚」不会自己变成「1分钟前」。
+
+代价：最坏晚 30 秒跨档；窗口可见时每 30 秒触发一次重绘。不做秒级实时刷新。

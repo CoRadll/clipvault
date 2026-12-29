@@ -89,7 +89,7 @@ M3 分八块，按顺序做：
 | 托盘图标 | platform/win32 | 完成：右键退出；挂不上时降级为窗口常显 |
 | 单实例 | platform/win32 | 完成：命名互斥体，第二个实例只唤起已有窗口 |
 | 滚动 | platform/win32 | 完成：像素滚动 + 右侧细滚动条（只指示、不可拖），滚轮一格 60px |
-| 时间角标 | core + platform | 完成：`last_used_at` 分档（刚刚 / 分钟 / 小时 / 昨天 / 月日），右侧独立信息列 9px 浅灰 |
+| 时间角标 | core + platform | 完成：`last_used_at` 分档（刚刚 / 分钟 / 小时 / 昨天 / 月日），右侧独立信息列 9px 浅灰；0.1.2 起列表/收藏视图可见期间由 30 秒窗口定时器只重算 timeText（不查库，不动滚动/悬停/按下状态），隐藏时与设置视图不刷新 |
 | 动作图标 | platform/win32 | 完成：Segoe MDL2 Assets 字形（E734 空心星 / E735 实心星 / E74D 垃圾桶），14px、右对齐、纵向居中后下移 4px，悬停显示；点击切换收藏 / 彻底删除 |
 | toUtf8 | core | 完成，8 个用例（UTF-16 码元 → 码点 → UTF-8 字节；含代理对、两种孤立代理、高代理后跟普通字符） |
 | 数据目录 | platform/win32（`main.cpp`） | 完成：`%LOCALAPPDATA%\ClipVault\clips.db`，目录创建、UTF-16→UTF-8、打开失败弹 `MessageBoxW` |
@@ -99,7 +99,7 @@ M3 分八块，按顺序做：
 | 视图框架 | platform/win32 | 完成：`g_currentView`（列表 / 收藏 / 设置），顶部 tab 胶囊切换；列表与收藏共用 `g_rows`（按视图取数据源），切视图重建 |
 | 设置视图 | platform/win32 | 完成：只读态卡片（当前快捷键、打开数据目录/设置文件、开机自启动复选框、左下角「退出 ClipVault」）；编辑态（修饰键最多 2 个、主键网格、实时预览）；确定（新 id 先注册成功再注销旧 id、写回 `config.ini`、占用红字提示）；恢复默认不做 |
 | 收藏视图 | platform/win32 | 完成：`favorites()` 数据源、点击写回全文、星标取消收藏、垃圾桶按内容彻底删除；与列表共用绘制、滚动与命中逻辑 |
-| 图标资源 | res/ | 完成：`clipvault.ico`（16~256 多尺寸）+ `clipvault.rc`（ID 101 图标、`VS_VERSION_INFO` 0.1.0）；窗口类 / 窗口 / 托盘使用自有图标 |
+| 图标资源 | res/ | 完成：`clipvault.ico`（16~256 多尺寸）+ `clipvault.rc`（ID 101 图标、`VS_VERSION_INFO`，当前 0.1.2）；窗口类 / 窗口 / 托盘使用自有图标 |
 | 开机自启动 | platform/win32 | 完成：`HKCU\...\Run` 值 `ClipVault`；启动读状态、勾选写/删值、旧路径自动校正、写失败保持界面状态 |
 | 历史上限 | core | `kClipLimit = 200`（clips 上限；favorites 不设上限） |
 
@@ -110,7 +110,8 @@ M3 已全部完成，0.1.0 于 2026-12-21 发布：https://github.com/CoRadll/cl
 - 发布内容：`release` preset + `/MT` 静态 CRT + `project(... VERSION 0.1.0)` 对齐 rc；`README.md` 精简版（含数据位置与构建）；发布包说明 `README.txt`（UTF-8 带 BOM + CRLF）；`work\clipvault-0.1.0-win64.zip`（742,723 字节，SHA-256 `bc7c0289183b1f055f79a78b2900815cc8f7d444ff29a158ad0e178e71378d9a`）已作为 Release 附件上传，与本地 zip 一致
 - 验收：Release 测试 80 用例、159 断言全绿，`dumpbin /dependents` 只见系统 DLL；CI run #19（提交 `1ad8f62`）成功；用户按发布包运行并重启验证开机自启正常
 - 后续：进入日常使用；未签名导致的 SmartScreen「未知发布者」提示不影响功能，把代码签名作为可选项评估
-- 2026-12-22：修复列表 / 收藏条目松手校验（补齐 R4）：松开点必须仍在按下时的目标上，否则取消。仅改 `mainWindow.cpp` 的 `WM_LBUTTONUP` 条目分支；用户实机复测通过。已出 0.1.1 本地发布包，待提交 / 推送 / 发布
+- 2026-12-22：修复列表 / 收藏条目松手校验（补齐 R4）：松开点必须仍在按下时的目标上，否则取消。仅改 `mainWindow.cpp` 的 `WM_LBUTTONUP` 条目分支；用户实机复测通过。**0.1.1 已发布**：https://github.com/CoRadll/clipvault/releases/tag/v0.1.1
+- 2026-12-29：**0.1.2 功能完成，待发布**。新增时间角标定时刷新：`ClipRow` 保存原始 `lastUsedAt`，新增 `refreshRowTimes()` 只按当前时间重算每行 `timeText`（同一 nowMs），`WM_TIMER` 每 30 秒触发、仅在窗口可见且处于列表/收藏视图时重绘；`WM_DESTROY` 里 `KillTimer`。仅改 `mainWindow.cpp`（rebuildRows 注释同步为 6 个调用点）。版本号 bump 到 0.1.2（`CMakeLists.txt`、`res/clipvault.rc`、`README.txt` 更新内容）。Debug 构建 + 测试 80 用例 / 159 断言全绿；实机截图验证：19:31:14 第一条「刚刚」→ 19:32:30 同一行变「1分钟前」，窗口与其它条目未动；Release 构建 0.1.2 通过、Release 测试同样全绿；尚未打 zip / 提交 / 发布。
 
 ### 已知风险
 
@@ -130,9 +131,11 @@ M3 已全部完成，0.1.0 于 2026-12-21 发布：https://github.com/CoRadll/cl
 - `build.bat test` 全绿：80 个用例、159 条断言（含 `modifierBit` / `keyVk` 映射测试，以及按内容删除的新用例）
 - 2026-12-22：松手校验修复后 `build.bat test` 全绿（80 用例 / 159 断言，`mainWindow.cpp` 已重编并重新链接）—— 该行为无自动化用例，实机交互由用户复测
 - Release 构建（0.1.1）：`build\release\clipvault.exe`（1,341,440 字节，`-MT` 静态 CRT，依赖仅系统 DLL，FileVersion / ProductVersion 均为 0.1.1，SHA-256 `42450c56023c13a88a9971964cff3591304561fed88f78e026a22d3f592cfd75`）；`build\release\clipvault_tests.exe` 同样 80 用例、159 断言全绿
-- 发布包（0.1.1，待发布）：工作区 `work\clipvault-0.1.1-win64.zip`（742,895 字节，SHA-256 `4cba40c580e5059230635e00e33d00cb18755af5e12e8412acf1ec12396675af`），顶层 `clipvault-0.1.1-win64/` 只含 `clipvault.exe`（MD5 `5A067DAAAFF8084DAAB30A40A1D70044`）/ `README.txt`（1,772 字节，UTF-8 带 BOM + CRLF，新增本版修复说明）/ `LICENSE`（1,064 字节）；已解压验证结构与哈希，exe 与 `build\release` 产物一致
+- Release 构建（0.1.2）：`build\release\clipvault.exe`（1,341,952 字节，`-MT` 静态 CRT，依赖仅系统 DLL，FileVersion / ProductVersion 均为 0.1.2，SHA-256 `3865ec9400bf76e54f4c386f420172cc189ff47321fa404949c2b041f4496d68`）；Debug 与 Release 测试均 80 用例、159 断言全绿；定时刷新已实机截图验证（测试 Debug 实例已退出，已恢复 0.1.1 实例运行）
+- 发布包（0.1.1，已发布）：工作区 `work\clipvault-0.1.1-win64.zip`（742,895 字节，SHA-256 `4cba40c580e5059230635e00e33d00cb18755af5e12e8412acf1ec12396675af`），顶层 `clipvault-0.1.1-win64/` 只含 `clipvault.exe`（MD5 `5A067DAAAFF8084DAAB30A40A1D70044`）/ `README.txt`（1,772 字节，UTF-8 带 BOM + CRLF，新增本版修复说明）/ `LICENSE`（1,064 字节）；已解压验证结构与哈希，exe 与 `build\release` 产物一致
 - 已发布：GitHub Release `v0.1.0`（tag 指向提交 `1ad8f62`，非 draft、非 pre-release）；附件 `clipvault-0.1.0-win64.zip` 的 SHA-256 与本地 zip 一致；CI run #19 success
-- 0.1.1 尚未提交 / 推送 / 创建 GitHub Release；版本号来源两处已同步：`CMakeLists.txt` 的 `project(... VERSION 0.1.1)` 与 `res/clipvault.rc` 的 `0,1,1,0` / `0.1.1`
+- 已发布：GitHub Release `v0.1.1`（tag 指向提交 `42d135f`，非 draft、非 pre-release，发布说明为本次松手校验修复）；附件 `clipvault-0.1.1-win64.zip` 742,895 字节，API digest `sha256:4cba40c5…75af` 与本地 zip 一致；CI run #22 success；本地 `main` 与 `origin/main` 均为 `42d135f`
+- 版本号来源两处已同步：`CMakeLists.txt` 的 `project(... VERSION 0.1.2)` 与 `res/clipvault.rc` 的 `0,1,2,0` / `0.1.2`；`README.txt` 标题与更新内容同步到 0.1.2
 - 数据库固定在 `%LOCALAPPDATA%\ClipVault\clips.db`；配置在同一目录的 `config.ini`
 - 历史上限 `kClipLimit = 200`；列表预览截断 `kPreviewBytes = 100`
 - 开机自启动写 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 的 `ClipVault` 值（带引号 exe 路径），启动读状态、旧路径自动校正
